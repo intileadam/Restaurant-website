@@ -3222,12 +3222,14 @@ with app.app_context():
     except Exception as exc:
         print(f"WARNING: Could not create subscription event table: {exc}", file=sys.stderr)
 
-    server_software = os.getenv("SERVER_SOFTWARE", "").strip()
-    if SEND_SCHEDULER_ENABLED and (_is_gunicorn() or APP_ENV != "production"):
+    # Under Gunicorn the scheduler is started per worker by gunicorn.conf.py, not here:
+    # with --preload this code runs in the parent process.
+    if SEND_SCHEDULER_ENABLED and not _is_gunicorn() and not _is_production_env():
         app.logger.info("Starting send scheduler thread")
         _ensure_scheduler()
-    else:
-        app.logger.info("Send scheduler startup skipped")
+
+    # Don't let a forked worker inherit (and share) the parent's database connection.
+    dbmod.close_connection()
 
 
 if __name__ == "__main__":
