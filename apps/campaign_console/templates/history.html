@@ -1,110 +1,73 @@
 {% extends 'base.html' %} {% block content %}
-<section class="hero hero-utility">
-  <div class="hero-copy">
-    <p class="eyebrow">Campaigns</p>
+<div class="campaigns">
+  <header class="page-bar">
     <h2>Campaigns</h2>
-    <p>See past campaigns, monitor in-progress sends, and schedule new campaigns.</p>
-    <div style="margin-top:0.75rem">
-      <a href="{{ url_for('queue_campaign') }}" class="button accent">
-        Schedule new campaign
-      </a>
-    </div>
-  </div>
-</section>
+    <nav class="segmented" aria-label="Filter by mode">
+      {% for key, label in (('all', 'All'), ('production', 'Production'), ('test', 'Test')) %}
+      <a href="{{ url_for('index', mode=key if key != 'all' else None) }}" {% if mode_filter == key %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <a href="{{ url_for('queue_campaign') }}" class="button accent page-bar__action">Schedule new campaign</a>
+  </header>
 
-<div class="history-controls">
-  <div class="history-filter" role="group" aria-label="Filter by mode">
-    <a
-      href="{{ url_for('index') }}"
-      class="button {% if mode_filter == 'all' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >All</a>
-    <a
-      href="{{ url_for('index', mode='production') }}"
-      class="button {% if mode_filter == 'production' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >Production</a>
-    <a
-      href="{{ url_for('index', mode='test') }}"
-      class="button {% if mode_filter == 'test' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >Test</a>
-  </div>
-</div>
-
-{% if sends %}
-<div class="history-list">
-  {% for send in sends %}
-  {% set display_name = send.CAMPAIGN_NAME or send.CAMPAIGN_FILE %}
-  <div class="card history-card">
-    <a href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID) }}" class="history-card__link">
-      <div class="history-card__header">
-        <div class="history-card__title">
-          <h3>{{ display_name }}</h3>
-          <p class="muted history-card__subject">
-            File: {{ send.CAMPAIGN_FILE }}
-            {% if send.SUBJECT %} · Subject: {{ send.SUBJECT }}{% endif %}
-          </p>
-          {% set sent_to = send.TARGET_TAGS|target_tags %}
-          {% if sent_to %}
-          <p class="muted history-card__subject">Sent to: {{ sent_to }}</p>
-          {% endif %}
-        </div>
-        <div class="history-card__badges">
-          <span class="badge badge--{{ send.MODE }}">{{ send.MODE|capitalize }}</span>
-          <span class="badge badge--{{ send.STATUS }}">{% if send.STATUS == 'running' %}In Progress{% else %}{{ send.STATUS|capitalize }}{% endif %}</span>
-        </div>
-      </div>
-      <div class="history-card__stats">
+  {% if sends %}
+  <div class="card data-card">
+    <table class="data-table data-table--stack">
+      <thead>
+        <tr>
+          <th scope="col">Campaign</th>
+          <th scope="col">Date</th>
+          <th scope="col" class="num">Sent</th>
+          <th scope="col" title="Estimated from emails that loaded the tracking image">Opened</th>
+          <th scope="col" class="num">Unsubscribed</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for send in sends %}
         {% set total = send.TOTAL_RECIPIENTS|int %}
         {% set sent = send.SENT_COUNT|int %}
         {% set failed = send.FAILED_COUNT|int %}
-        {% set pending = (total - sent - failed)|int %}
-        <div class="history-card__stat">
-          <span class="history-card__stat-value">{{ total }}</span>
-          <span class="history-card__stat-label">Recipients</span>
-        </div>
-        <div class="history-card__stat">
-          <span class="history-card__stat-value history-card__stat-value--sent">{{ sent }}</span>
-          <span class="history-card__stat-label">Sent</span>
-        </div>
-        <div class="history-card__stat">
-          <span class="history-card__stat-value history-card__stat-value--failed">{{ failed }}</span>
-          <span class="history-card__stat-label">Failed</span>
-        </div>
-        <div class="history-card__stat">
-          <span class="history-card__stat-value">{{ pending if pending > 0 else 0 }}</span>
-          <span class="history-card__stat-label">Pending</span>
-        </div>
-        <div class="history-card__stat">
-          <span class="history-card__stat-value">{{ unsub_counts.get(send.SEND_ID, 0) }}</span>
-          <span class="history-card__stat-label">Unsubscribed</span>
-        </div>
-        <div class="history-card__stat">
-          <span
-            class="history-card__stat-value"
-          >
-            {% if send.STARTED_AT %}
-            <time
-              class="history-card__time"
-              data-datetime="{{ send.STARTED_AT.isoformat() }}Z"
-            >
-              {{ send.STARTED_AT.strftime('%b %d, %Y at %I:%M %p') }}
-            </time>
-            {% else %}
-            —
+        {% set opens = open_stats.get(send.SEND_ID) %}
+        {% set sent_to = send.TARGET_TAGS|target_tags %}
+        <tr class="data-table__row-link">
+          <td class="data-table__main">
+            <a class="row-link" href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID) }}">{{ send.CAMPAIGN_NAME or send.CAMPAIGN_FILE }}</a>
+            {% if send.STATUS != 'completed' %}
+            <span class="badge badge--{{ send.STATUS }}">{{ 'In progress' if send.STATUS == 'running' else send.STATUS|capitalize }}</span>
             {% endif %}
-          </span>
-          <span class="history-card__stat-label">Date</span>
-        </div>
-      </div>
-    </a>
-    <form id="archive-form-{{ send.SEND_ID }}" method="post" action="{{ url_for('archive_campaign', send_id=send.SEND_ID) }}" hidden aria-hidden="true">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
-    </form>
-    <div class="history-card__archive">
-      <button type="button" class="button ghost button--small history-card__archive-trigger" data-archive-form-id="archive-form-{{ send.SEND_ID }}" aria-label="Archive this campaign">Archive</button>
-    </div>
+            {% if send.MODE == 'test' %}<span class="badge badge--test">Test</span>{% endif %}
+            <small>{{ [send.SUBJECT, sent_to]|select|join(' · ') or send.CAMPAIGN_FILE }}</small>
+          </td>
+          <td data-label="Date">
+            {% if send.STARTED_AT %}<time data-local="{{ send.STARTED_AT.isoformat() }}Z">{{ send.STARTED_AT.strftime('%b %d, %Y') }}</time>{% else %}—{% endif %}
+          </td>
+          <td class="num" data-label="Sent">
+            {{ sent }}{% if sent != total %}<span class="muted"> of {{ total }}</span>{% endif %}
+            {% if failed %}<small class="text-danger">{{ failed }} failed</small>{% endif %}
+          </td>
+          <td data-label="Opened">
+            {% if opens %}
+            <span class="rate" title="{{ opens.opened }} of {{ opens.sent }} people{% if opens.automatic %}; {{ opens.automatic }} more loaded automatically{% endif %}">
+              <span class="rate__value">{{ opens.opened|percent_of(opens.sent) }}</span>
+              <span class="rate__bar" aria-hidden="true"><span style="width:{{ (100 * opens.opened / opens.sent)|round(1) }}%"></span></span>
+            </span>
+            {% else %}
+            <span class="muted" title="{{ 'No emails sent yet' if send.OPEN_TRACKING else 'Sent without open tracking' }}">—</span>
+            {% endif %}
+          </td>
+          <td class="num" data-label="Unsubscribed">{{ unsub_counts.get(send.SEND_ID, 0) }}</td>
+          <td class="data-table__actions">
+            <form id="archive-form-{{ send.SEND_ID }}" method="post" action="{{ url_for('archive_campaign', send_id=send.SEND_ID) }}" hidden aria-hidden="true">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            </form>
+            <button type="button" class="quiet-button" data-archive-form-id="archive-form-{{ send.SEND_ID }}" aria-label="Archive {{ send.CAMPAIGN_NAME or send.CAMPAIGN_FILE }}">Archive</button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
-  {% endfor %}
-</div>
 
 <div class="workflow-modal-backdrop" id="archiveConfirmModal" hidden aria-hidden="true">
   <div class="workflow-modal card" role="dialog" aria-modal="true" aria-labelledby="archiveConfirmModalTitle">
@@ -122,36 +85,15 @@
   </div>
 </div>
 {% else %}
-<div class="card history-empty">
-  <p class="muted">No campaign sends have been recorded yet.</p>
-</div>
+  <div class="card history-empty">
+    <p class="muted">No campaigns here yet.</p>
+  </div>
 {% endif %}
+</div>
 <script>
   (function () {
-    const nodes = document.querySelectorAll("[data-datetime]");
-    nodes.forEach((el) => {
-      const raw = el.getAttribute("data-datetime");
-      if (!raw) return;
-      let d = new Date(raw);
-      if (Number.isNaN(d.getTime())) {
-        d = new Date(raw + "Z");
-        if (Number.isNaN(d.getTime())) return;
-      }
-      try {
-        el.textContent = d.toLocaleString(undefined, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        });
-      } catch {
-        // ignore
-      }
-    });
-
     const archiveModal = document.getElementById("archiveConfirmModal");
-    const archiveTriggers = document.querySelectorAll(".history-card__archive-trigger");
+    const archiveTriggers = document.querySelectorAll("[data-archive-form-id]");
     const archiveConfirmSubmit = document.getElementById("archiveConfirmSubmit");
     const closeArchiveButtons = document.querySelectorAll("[data-close-archive-modal]");
     let pendingArchiveFormId = null;

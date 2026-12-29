@@ -236,6 +236,8 @@ def fetch_customers_paginated(
     search: str | None = None,
     tag_ids: list[int] | None = None,
     subscribed: bool | None = None,
+    sort: str | None = None,
+    mode: str = "production",
     limit: int = 50,
     offset: int = 0,
 ):
@@ -286,13 +288,14 @@ def fetch_customers_paginated(
             """ + tag_filter_sql
             else:
                 search_where = """
-        WHERE
+        WHERE (
             LOWER(FIRSTNAME) LIKE %s OR
             LOWER(LASTNAME) LIKE %s OR
             LOWER(EMAIL) LIKE %s OR
             LOWER(COMPANY) LIKE %s OR
             LOWER(PHONE) LIKE %s OR
             LOWER(COMMENTS) LIKE %s
+        )
         """
             search_params = [like] * 6
     else:
@@ -314,6 +317,9 @@ def fetch_customers_paginated(
 
     all_params = search_params + tag_filter_params + subscribed_params
 
+    order_sql, order_params = _customer_order_sql(
+        sort, "c.CUSTID" if use_alias else f"{table}.CUSTID", mode
+    )
     if use_alias:
         count_sql = f"SELECT COUNT(*) AS total FROM {table} c {search_where}"
         field_set = ", ".join(
@@ -323,7 +329,7 @@ def fetch_customers_paginated(
     SELECT {field_set}
     FROM {table} c
     {search_where}
-    ORDER BY c.CUSTID DESC
+    {order_sql}
     LIMIT %s OFFSET %s
     """
     else:
@@ -332,7 +338,7 @@ def fetch_customers_paginated(
     SELECT {_CUSTOMER_FIELD_SET}
     FROM {table}
     {search_where}
-    ORDER BY CUSTID DESC
+    {order_sql}
     LIMIT %s OFFSET %s
     """
 
@@ -342,7 +348,7 @@ def fetch_customers_paginated(
     total = int(count_row[0]) if count_row else 0
     count_cur.close()
 
-    params = list(all_params)
+    params = list(all_params) + order_params
     params.extend([normalized_limit, normalized_offset])
     data_cur = conn.cursor(DictCursor)
     data_cur.execute(data_sql, params)
@@ -1064,6 +1070,8 @@ def ensure_campaign_tables():
             # JSON list of tag names the send targeted; "[]" = all subscribers,
             # NULL = sent before targets were recorded.
             ("TARGET_TAGS", "TEXT NULL"),
+            # 1 = emails carried the open-tracking image. 0 shows as "not tracked", not 0%.
+            ("OPEN_TRACKING", "TINYINT(1) NOT NULL DEFAULT 0"),
         ]
         def _is_dup_field(exc):
             errno = getattr(exc, "errno", None)
@@ -1101,6 +1109,13 @@ def ensure_campaign_tables():
             ("CUSTID", "INT NULL"),
             # Scheduler process (host:pid) that sent this email.
             ("SENT_BY", "VARCHAR(64) NULL"),
+            # Open tracking. FIRST/LAST/COUNT exclude opens that look automatic
+            # (mail app preloading), which only set AUTO_OPENED_AT.
+            ("OPEN_TOKEN", "CHAR(32) NULL"),
+            ("FIRST_OPENED_AT", "DATETIME NULL"),
+            ("LAST_OPENED_AT", "DATETIME NULL"),
+            ("OPEN_COUNT", "INT NOT NULL DEFAULT 0"),
+            ("AUTO_OPENED_AT", "DATETIME NULL"),
         ]
         for col, col_type in _result_migrations:
             try:
@@ -1116,12 +1131,28 @@ def ensure_campaign_tables():
             )
         except pymysql.MySQLError:
             pass
-        try:
-            cur.execute(
-                "ALTER TABLE CAMPAIGN_SEND_RESULTS ADD INDEX idx_send_status (SEND_ID, STATUS)"
-            )
-        except pymysql.MySQLError:
-            pass
+        for index_sql in (
+            "ADD INDEX idx_send_status (SEND_ID, STATUS)",
+            "ADD UNIQUE INDEX idx_open_token (OPEN_TOKEN)",
+            "ADD INDEX idx_result_custid (CUSTID)",
+        ):
+            try:
+                cur.execute(f"ALTER TABLE CAMPAIGN_SEND_RESULTS {index_sql}")
+            except pymysql.MySQLError:
+                pass
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS EMAIL_OPEN_EVENTS (
+            ID          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            RESULT_ID   BIGINT       NOT NULL,
+            SEND_ID     VARCHAR(32)  NOT NULL,
+            CUSTID      INT          NULL,
+            OPENED_AT   DATETIME     NOT NULL,
+            CLIENT_TYPE VARCHAR(20)  NOT NULL,
+            USER_AGENT  VARCHAR(255) NULL,
+            INDEX idx_open_result (RESULT_ID),
+            INDEX idx_open_send (SEND_ID)
+        )
+        """)
     finally:
         cur.close()
 
@@ -1140,6 +1171,7 @@ def insert_campaign_send(
     restrict_start: str | None = None,
     restrict_end: str | None = None,
     target_tags: list[str] | None = None,
+    open_tracking: bool = False,
 ):
     """Create the initial CAMPAIGN_SENDS row when a campaign is queued.
 
@@ -1155,13 +1187,13 @@ def insert_campaign_send(
         INSERT INTO CAMPAIGN_SENDS
             (SEND_ID, CAMPAIGN_FILE, SUBJECT, CAMPAIGN_NAME, MODE, TOTAL_RECIPIENTS,
              STATUS, QUEUED_AT, BATCH_SIZE, DELAY_MS, COOLDOWN_SECONDS,
-             RESTRICT_START, RESTRICT_END, TARGET_TAGS)
+             RESTRICT_START, RESTRICT_END, TARGET_TAGS, OPEN_TRACKING)
         VALUES
-            (%s, %s, %s, %s, %s, %s, 'queued', UTC_TIMESTAMP(), %s, %s, %s, %s, %s, %s)
+            (%s, %s, %s, %s, %s, %s, 'queued', UTC_TIMESTAMP(), %s, %s, %s, %s, %s, %s, %s)
         """,
         (send_id, campaign_file, subject, campaign_name, mode, total_recipients,
          batch_size, delay_ms, cooldown_seconds, restrict_start or None, restrict_end or None,
-         target_json),
+         target_json, 1 if open_tracking else 0),
         )
     finally:
         cur.close()
@@ -1199,13 +1231,14 @@ def bulk_insert_send_recipients(send_id: str, customer_rows: list[dict]):
                 r.get("EMAIL", "").strip(),
                 r.get("FIRSTNAME"),
                 r.get("LASTNAME"),
+                secrets.token_hex(16),
             ))
         cur.executemany(
         """
         INSERT INTO CAMPAIGN_SEND_RESULTS
-            (SEND_ID, CUSTID, EMAIL, FIRSTNAME, LASTNAME, STATUS)
+            (SEND_ID, CUSTID, EMAIL, FIRSTNAME, LASTNAME, OPEN_TOKEN, STATUS)
         VALUES
-            (%s, %s, %s, %s, %s, 'pending')
+            (%s, %s, %s, %s, %s, %s, 'pending')
         """,
         values,
         )
@@ -1245,7 +1278,7 @@ def fetch_pending_recipients(send_id: str, limit: int = 25) -> list[dict]:
     try:
         cur.execute(
         """
-        SELECT ID, SEND_ID, CUSTID, EMAIL, FIRSTNAME, LASTNAME
+        SELECT ID, SEND_ID, CUSTID, EMAIL, FIRSTNAME, LASTNAME, OPEN_TOKEN
         FROM CAMPAIGN_SEND_RESULTS
         WHERE SEND_ID = %s AND STATUS = 'pending'
         ORDER BY ID ASC
@@ -2212,6 +2245,179 @@ def fetch_unsubscribe_counts_for_sends(send_ids: list[str]) -> dict[str, int]:
         return {row[0]: int(row[1]) for row in cur.fetchall()}
     finally:
         cur.close()
+
+
+# --- Open tracking ---
+
+# Repeat loads this close together are one open (and cap what a replayed URL can write).
+OPEN_REPEAT_SECONDS = 10
+
+
+def record_open(token: str, client_type: str, user_agent: str | None) -> bool:
+    """Record a load of a recipient's tracking image. Returns False if nothing was recorded."""
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        if client_type == "automatic":
+            cur.execute(
+                "UPDATE CAMPAIGN_SEND_RESULTS SET AUTO_OPENED_AT = UTC_TIMESTAMP() "
+                "WHERE OPEN_TOKEN = %s AND AUTO_OPENED_AT IS NULL",
+                (token,),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE CAMPAIGN_SEND_RESULTS
+                SET FIRST_OPENED_AT = COALESCE(FIRST_OPENED_AT, UTC_TIMESTAMP()),
+                    LAST_OPENED_AT = UTC_TIMESTAMP(),
+                    OPEN_COUNT = OPEN_COUNT + 1
+                WHERE OPEN_TOKEN = %s
+                  AND (LAST_OPENED_AT IS NULL
+                       OR TIMESTAMPDIFF(SECOND, LAST_OPENED_AT, UTC_TIMESTAMP()) >= %s)
+                """,
+                (token, OPEN_REPEAT_SECONDS),
+            )
+        if not cur.rowcount:
+            return False
+        cur.execute(
+            """
+            INSERT INTO EMAIL_OPEN_EVENTS
+                (RESULT_ID, SEND_ID, CUSTID, OPENED_AT, CLIENT_TYPE, USER_AGENT)
+            SELECT ID, SEND_ID, CUSTID, UTC_TIMESTAMP(), %s, %s
+            FROM CAMPAIGN_SEND_RESULTS WHERE OPEN_TOKEN = %s
+            """,
+            (client_type, (user_agent or "")[:255] or None, token),
+        )
+        return True
+    finally:
+        cur.close()
+
+
+# Shared aggregates over delivered emails (alias r). "automatic" = only automatic opens.
+_OPEN_AGGREGATES = """
+    COUNT(*) AS sent,
+    COALESCE(SUM(r.FIRST_OPENED_AT IS NOT NULL), 0) AS opened,
+    COALESCE(SUM(r.FIRST_OPENED_AT IS NULL AND r.AUTO_OPENED_AT IS NOT NULL), 0) AS automatic
+"""
+
+
+def fetch_open_stats_for_sends(send_ids: list[str]) -> dict[str, dict]:
+    """{send_id: {sent, opened, automatic}} for the tracked sends among send_ids."""
+    ids = [s for s in send_ids if s]
+    if not ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(ids))
+    conn = get_connection()
+    cur = conn.cursor(DictCursor)
+    try:
+        cur.execute(
+            f"""
+            SELECT r.SEND_ID, {_OPEN_AGGREGATES}
+            FROM CAMPAIGN_SEND_RESULTS r
+            JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
+            WHERE r.STATUS = 'sent' AND r.SEND_ID IN ({placeholders})
+            GROUP BY r.SEND_ID
+            """,
+            ids,
+        )
+        return {
+            row["SEND_ID"]: {k: int(row[k]) for k in ("sent", "opened", "automatic")}
+            for row in cur.fetchall()
+        }
+    finally:
+        cur.close()
+
+
+def fetch_overall_open_stats(mode: str) -> dict[str, int]:
+    """{sent, opened, automatic, campaigns} across every tracked campaign in this mode."""
+    conn = get_connection()
+    cur = conn.cursor(DictCursor)
+    try:
+        cur.execute(
+            f"""
+            SELECT {_OPEN_AGGREGATES}, COUNT(DISTINCT r.SEND_ID) AS campaigns
+            FROM CAMPAIGN_SEND_RESULTS r
+            JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
+            WHERE s.MODE = %s AND r.STATUS = 'sent'
+            """,
+            (mode,),
+        )
+        return {k: int(v or 0) for k, v in cur.fetchone().items()}
+    finally:
+        cur.close()
+
+
+def fetch_open_stats_for_customers(mode: str, custids: list[int]) -> dict[int, dict]:
+    """{custid: {sent, opened, automatic, last_opened}} over tracked campaigns in this mode."""
+    ids = [int(c) for c in custids if c is not None]
+    if not ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(ids))
+    conn = get_connection()
+    cur = conn.cursor(DictCursor)
+    try:
+        cur.execute(
+            f"""
+            SELECT r.CUSTID, {_OPEN_AGGREGATES}, MAX(r.LAST_OPENED_AT) AS last_opened
+            FROM CAMPAIGN_SEND_RESULTS r
+            JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
+            WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID IN ({placeholders})
+            GROUP BY r.CUSTID
+            """,
+            [mode] + ids,
+        )
+        return {
+            int(row["CUSTID"]): {
+                "sent": int(row["sent"]),
+                "opened": int(row["opened"]),
+                "automatic": int(row["automatic"]),
+                "last_opened": row["last_opened"],
+            }
+            for row in cur.fetchall()
+        }
+    finally:
+        cur.close()
+
+
+def fetch_customer_open_history(mode: str, custid: int, limit: int = 50) -> list[dict]:
+    """One row per tracked campaign delivered to this customer, newest first."""
+    conn = get_connection()
+    cur = conn.cursor(DictCursor)
+    try:
+        cur.execute(
+            """
+            SELECT r.SEND_ID, s.CAMPAIGN_NAME, s.CAMPAIGN_FILE, r.ATTEMPTED_AT,
+                   r.FIRST_OPENED_AT, r.LAST_OPENED_AT, r.OPEN_COUNT, r.AUTO_OPENED_AT
+            FROM CAMPAIGN_SEND_RESULTS r
+            JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
+            WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID = %s
+            ORDER BY r.ATTEMPTED_AT DESC, r.ID DESC
+            LIMIT %s
+            """,
+            (mode, custid, limit),
+        )
+        return list(cur.fetchall())
+    finally:
+        cur.close()
+
+
+def _customer_order_sql(sort: str | None, custid_col: str, mode: str) -> tuple[str, list]:
+    """ORDER BY for the customer directory; customers with no tracked emails always go last."""
+    expressions = {
+        "open_rate_desc": ("AVG(r.FIRST_OPENED_AT IS NOT NULL)", "DESC"),
+        "open_rate_asc": ("AVG(r.FIRST_OPENED_AT IS NOT NULL)", "ASC"),
+        "last_opened": ("MAX(r.LAST_OPENED_AT)", "DESC"),
+    }
+    if sort not in expressions:
+        return f"ORDER BY {custid_col} DESC", []
+    aggregate, direction = expressions[sort]
+    value = f"""(
+        SELECT {aggregate}
+        FROM CAMPAIGN_SEND_RESULTS r
+        JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
+        WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID = {custid_col}
+    )"""
+    return f"ORDER BY {value} IS NULL, {value} {direction}, {custid_col} DESC", [mode, mode]
 
 
 # --- Bulk CSV import ---

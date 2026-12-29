@@ -1,258 +1,180 @@
 {% extends 'base.html' %} {% block content %}
-{% set sent_count = send.SENT_COUNT|int %}
-{% set failed_count = send.FAILED_COUNT|int %}
-{% set total = send.TOTAL_RECIPIENTS|int %}
-{% set pending_count = (total - sent_count - failed_count)|int %}
-{% set attempted = (sent_count + failed_count)|int %}
-<div class="history-detail">
-  <section class="hero hero-utility">
-    <div class="hero-copy">
-      <p class="eyebrow">Campaign detail</p>
-      <h2>{{ send.CAMPAIGN_NAME or send.CAMPAIGN_FILE }}</h2>
-      <p class="muted">
-        File: {{ send.CAMPAIGN_FILE }}
-        {% if send.SUBJECT %} · Subject: {{ send.SUBJECT }}{% endif %}
+{% set name = send.CAMPAIGN_NAME or send.CAMPAIGN_FILE %}
+{% set active = send.STATUS in ('running', 'paused', 'queued') %}
+{% set sent_to = send.TARGET_TAGS|target_tags %}
+<div class="campaign">
+  <header class="page-bar">
+    <div class="campaign__title">
+      <a href="{{ url_for('index') }}" class="back-link">&larr; Campaigns</a>
+      <h2>
+        {{ name }}
+        <span class="badge badge--{{ send.STATUS }}" id="historyDetailStatusBadge">{{ 'In progress' if send.STATUS == 'running' else send.STATUS|capitalize }}</span>
+        {% if send.MODE == 'test' %}<span class="badge badge--test">Test</span>{% endif %}
+      </h2>
+      <p class="muted campaign__meta">
+        {% if send.SUBJECT %}<span>Subject: {{ send.SUBJECT }}</span>{% endif %}
+        {% if sent_to %}<span>To: {{ sent_to }}</span>{% endif %}
+        {% if send.STARTED_AT %}<span><time data-local="{{ send.STARTED_AT.isoformat() }}Z" data-with-time>{{ send.STARTED_AT.strftime('%b %d, %Y %H:%M') }} UTC</time></span>{% endif %}
+        {% if duration %}<span>Took {{ duration }}</span>{% endif %}
+        {% if send.CAMPAIGN_NAME %}<span>{{ send.CAMPAIGN_FILE }}</span>{% endif %}
       </p>
-      {% set sent_to = send.TARGET_TAGS|target_tags %}
-      {% if sent_to %}
-      <p class="muted">Sent to: {{ sent_to }}</p>
-      {% endif %}
-      <form class="campaign-rename" method="post" action="{{ url_for('rename_campaign', send_id=send.SEND_ID) }}">
+    </div>
+    <details class="rename">
+      <summary class="quiet-button">Rename</summary>
+      <form method="post" action="{{ url_for('rename_campaign', send_id=send.SEND_ID) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
-        <input
-          type="text"
-          id="campaignNameInput"
-          aria-label="Campaign name"
-          name="campaign_name"
-          maxlength="255"
-          value="{{ send.CAMPAIGN_NAME or '' }}"
-          placeholder="Name this campaign"
-          autocomplete="off"
-        />
-        <button type="submit" class="button ghost">Save name</button>
+        <input type="text" name="campaign_name" aria-label="Campaign name" maxlength="255" value="{{ send.CAMPAIGN_NAME or '' }}" placeholder="Name this campaign" autocomplete="off" />
+        <button type="submit" class="button ghost button--sm">Save</button>
       </form>
+    </details>
+  </header>
+
+  {% if active %}
+  {% set done = send.SENT_COUNT|int + send.FAILED_COUNT|int %}
+  {% set total = send.TOTAL_RECIPIENTS|int %}
+  <section class="card live-send" aria-label="Sending progress">
+    <div class="live-send__row">
+      <strong><span id="progressLabel">{{ done }} / {{ total }}</span> · <span id="progressPercent">{{ done|percent_of(total) }}</span></strong>
+      <span class="muted"><span id="progressSent">{{ send.SENT_COUNT|int }}</span> sent · <span id="progressFailed">{{ send.FAILED_COUNT|int }}</span> failed · <span id="progressPending">{{ total - done }}</span> pending</span>
+      <div class="live-send__actions" id="sendActions">
+        <span id="sendIdData" data-send-id="{{ send.SEND_ID }}" hidden aria-hidden="true"></span>
+        <button type="button" class="button outline button--sm" id="btnPause" {% if send.STATUS != 'running' %}hidden{% endif %}>Pause</button>
+        <button type="button" class="button primary button--sm" id="btnResume" {% if send.STATUS != 'paused' %}hidden{% endif %}>Resume</button>
+        <button type="button" class="button button--sm button--danger" id="btnCancel" {% if send.STATUS not in ('running', 'paused') %}hidden{% endif %}>Cancel</button>
+      </div>
     </div>
-    <div class="confirm-meta">
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Mode</p>
-        <p class="confirm-meta__value">
-          <span class="badge badge--{{ send.MODE }}">{{ send.MODE|capitalize }}</span>
-        </p>
-      </div>
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Status</p>
-        <p class="confirm-meta__value">
-          <span class="badge badge--{{ send.STATUS }}" id="historyDetailStatusBadge">{% if send.STATUS == 'running' %}In Progress{% else %}{{ send.STATUS|capitalize }}{% endif %}</span>
-        </p>
-      </div>
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Date</p>
-        <p class="confirm-meta__value">
-          {% if send.STARTED_AT %}
-          <time
-            class="history-detail__time"
-            data-datetime="{{ send.STARTED_AT.isoformat() }}Z"
-          >
-            {{ send.STARTED_AT.strftime('%b %d, %Y at %I:%M %p') }}
-          </time>
-          {% else %}
-          —
-          {% endif %}
-        </p>
-      </div>
-      {% if send.FINISHED_AT and send.STARTED_AT %}
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Duration</p>
-        <p class="confirm-meta__value">
-          {% set delta = (send.FINISHED_AT - send.STARTED_AT).total_seconds()|int %}
-          {% if delta >= 60 %}
-          {{ delta // 60 }}m {{ delta % 60 }}s
-          {% else %}
-          {{ delta }}s
-          {% endif %}
-        </p>
-      </div>
-      {% endif %}
-    </div>
+    <div class="live-send__bar"><div id="progressFill" style="width:{{ done|percent_of(total) if total else '0%' }}"></div></div>
+    <p class="muted live-send__note">
+      <span id="etaInfo"></span> <span id="nextBatchInfo"></span>
+      {% if restrict_start_display and restrict_end_display %}Sends between {{ restrict_start_display }} and {{ restrict_end_display }} Pacific.{% endif %}
+      Pausing or cancelling takes effect after the current batch.
+    </p>
   </section>
+  {% elif send.STATUS == 'cancelled' and counts.pending %}
+  <p class="muted campaign__note">Cancelled before everyone was emailed: {{ counts.pending }} {{ 'person was' if counts.pending == 1 else 'people were' }} not sent this campaign.</p>
+  {% endif %}
 
-  <div class="history-detail__grid">
-    <section class="card history-summary">
-      <h3>Summary</h3>
-      {% if send.STATUS == 'cancelled' %}
-      <p class="muted" style="margin-top:0.25rem;font-size:0.85rem;">
-        This send was cancelled. Some recipients may remain in a pending state because cancellation
-        stops new batches from starting but does not interrupt emails already being processed.
-      </p>
+  <section class="card data-card" data-people data-active="{{ active_group }}">
+    <div class="metrics" role="group" aria-label="Results. Select one to filter the list.">
+      {% macro metric(key, label, value, detail='', tone='') %}
+      <button type="button" class="metric {{ tone }}" data-group="{{ key }}" aria-pressed="{{ 'true' if active_group == key else 'false' }}">
+        <span class="metric__label">{{ label }}</span>
+        <span class="metric__value">{{ value }}</span>
+        <span class="metric__detail">{{ detail }}</span>
+      </button>
+      {% endmacro %}
+      {{ metric('all', 'Recipients', people|length, 'Everyone') }}
+      {{ metric('sent', 'Sent', counts.sent, counts.sent|percent_of(people|length)) }}
+      {% if tracked %}
+      {{ metric('opened', 'Opened', counts.opened|percent_of(counts.sent), counts.opened ~ (' person' if counts.opened == 1 else ' people'), 'metric--key') }}
+      {{ metric('not_opened', 'Not opened', counts.not_opened, counts.not_opened|percent_of(counts.sent)) }}
+      {% if counts.automatic %}{{ metric('automatic', 'Unclear', counts.automatic, 'Loaded by mail app') }}{% endif %}
       {% endif %}
-      <div class="progress-bar-container" style="margin-top:0.75rem;margin-bottom:1rem">
-        <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem">
-          <span id="progressLabel">{{ attempted }} / {{ total }}</span>
-          <span id="progressPercent">{% if total %}{{ ((attempted / total) * 100)|round(0) }}{% else %}0{% endif %}%</span>
-        </div>
-        <div style="background:var(--color-surface-alt,#eee);border-radius:4px;height:8px;overflow:hidden">
-          <div id="progressFill" style="background:var(--color-accent,#2ecc71);height:100%;width:{% if total %}{{ ((attempted / total) * 100)|round(0) }}{% else %}0{% endif %}%;transition:width 0.3s"></div>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:1rem 1.5rem;font-size:0.85rem;margin-top:0.5rem;color:var(--color-muted,#888)">
-          <span>Sent: <strong id="progressSent">{{ sent_count }}</strong></span>
-          <span>Failed: <strong id="progressFailed">{{ failed_count }}</strong></span>
-          <span>Pending: <strong id="progressPending">{{ pending_count }}</strong></span>
-          {% if attempted > 0 %}
-          <span>Success rate (of attempted): <strong id="progressSuccessRate">{{ ((sent_count / attempted) * 100)|round(1) }}%</strong></span>
-          {% else %}
-          <span>Success rate (of attempted): <strong id="progressSuccessRate">—</strong></span>
-          {% endif %}
-        </div>
-      </div>
-      {% if restrict_start_display and restrict_end_display %}
-      <p class="muted" style="margin:0 0 0.5rem;font-size:0.85rem;">
-        <strong>Send window (Pacific):</strong> {{ restrict_start_display }} – {{ restrict_end_display }}
-      </p>
-      {% endif %}
-      {% if send.STATUS in ('running', 'paused', 'queued') %}
-      <div style="padding-top:0.5rem;border-top:1px solid var(--color-surface-alt,#eee)">
-        <p class="muted" id="nextBatchInfo" style="margin:0 0 0.25rem;font-size:0.8rem;">
-          Next batch timing will appear here when there is pending work.
-        </p>
-        <p class="muted" id="etaInfo" style="margin:0 0 0.75rem;font-size:0.8rem;">
-          Estimated completion time will appear here while the campaign is running.
-        </p>
-        <p class="muted" style="font-size:0.85rem;margin:0 0 0.75rem;">
-          Pause and resume affect new batches only. Cancelling stops any further batches from starting;
-          emails already in the current batch will still finish sending or fail.
-        </p>
-        <div class="confirm-controls-actions" id="sendActions">
-          <span id="sendIdData" data-send-id="{{ send.SEND_ID }}" hidden aria-hidden="true"></span>
-          {% set st = send.STATUS %}
-          <button type="button" class="button outline" id="btnPause" {% if st != 'running' %}hidden{% endif %}>Pause</button>
-          <button type="button" class="button primary" id="btnResume" {% if st != 'paused' %}hidden{% endif %}>Resume</button>
-          <button type="button" class="button" id="btnCancel" {% if st not in ('running', 'paused') %}hidden{% endif %} style="color:var(--color-error,#c0392b)">Cancel</button>
-        </div>
-      </div>
-      {% endif %}
-    </section>
+      {{ metric('unsubscribed', 'Unsubscribed', counts.unsubscribed, counts.unsubscribed|percent_of(counts.sent)) }}
+      {% if counts.failed %}{{ metric('failed', 'Failed', counts.failed, counts.failed|percent_of(people|length), 'metric--danger') }}{% endif %}
+      {% if counts.pending %}{{ metric('pending', 'Not sent' if not active else 'Pending', counts.pending, counts.pending|percent_of(people|length)) }}{% endif %}
+    </div>
 
-    <section class="card history-unsubscribes">
-      <h3>Unsubscribes from this campaign ({{ unsubscribes|length }})</h3>
-      {% if unsubscribes %}
-      <table>
+    <div class="people-bar">
+      <input type="search" placeholder="Find a person" aria-label="Find a person by name or email" data-people-search />
+      <span class="muted" data-people-count aria-live="polite"></span>
+      <span class="muted people-bar__hint">
+        {% if tracked %}Opens are estimates: some mail apps block the tracking image, and Apple Mail may load it unread (“Unclear”).{% else %}This campaign was sent without open tracking.{% endif %}
+      </span>
+    </div>
+
+    <div class="people-scroll">
+      <table class="data-table data-table--stack">
         <thead>
-          <tr><th>Email</th><th>When</th></tr>
+          <tr>
+            <th scope="col">Person</th>
+            <th scope="col">Delivery</th>
+            {% if tracked %}<th scope="col">Opened</th>{% endif %}
+            <th scope="col">Unsubscribed</th>
+          </tr>
         </thead>
         <tbody>
-          {% for u in unsubscribes %}
-          <tr>
-            <td>{{ u.EMAIL }}{% if u.SOURCE == 'audit_log' %} <span class="muted" title="Recovered from the unsubscribe log; campaign matched to the last email sent before the unsubscribe.">(inferred)</span>{% endif %}</td>
-            <td>
-              {% if u.OCCURRED_AT %}
-              <time class="history-detail__time" data-datetime="{{ u.OCCURRED_AT.isoformat() }}Z">{{ u.OCCURRED_AT.strftime('%b %d, %Y at %I:%M %p') }}</time>
-              {% else %}—{% endif %}
+          {% for p in people %}
+          <tr data-groups="{{ p.groups|join(' ') }}" data-search="{{ (p.name ~ ' ' ~ p.email)|lower }}">
+            <td class="data-table__main">{{ p.name or p.email }}{% if p.name %}<small>{{ p.email }}</small>{% endif %}</td>
+            <td data-label="Delivery">
+              {% if p.status == 'failed' %}<span class="text-danger">Failed</span>{% if p.error %}<small>{{ p.error }}</small>{% endif %}
+              {% elif p.status == 'pending' %}<span class="muted">{{ 'Pending' if active else 'Not sent' }}</span>
+              {% else %}{{ p.status|capitalize }}{% endif %}
+            </td>
+            {% if tracked %}
+            <td data-label="Opened">
+              {% if p.first_opened %}
+              <time class="text-success" data-local="{{ p.first_opened.isoformat() }}Z" data-with-time>{{ p.first_opened.strftime('%b %d, %Y %H:%M') }} UTC</time>
+              {% if p.open_count > 1 %}<small>{{ p.open_count }} times, last <time data-local="{{ p.last_opened.isoformat() }}Z">{{ p.last_opened.strftime('%b %d, %Y') }}</time></small>{% endif %}
+              {% elif 'automatic' in p.groups %}<span class="muted" title="The mail app loaded this email by itself; it may not have been read.">Unclear</span>
+              {% else %}<span class="muted">—</span>{% endif %}
+            </td>
+            {% endif %}
+            <td data-label="Unsubscribed">
+              {% if 'unsubscribed' in p.groups %}
+              {% if p.unsubscribed_at %}<time data-local="{{ p.unsubscribed_at.isoformat() }}Z">{{ p.unsubscribed_at.strftime('%b %d, %Y') }}</time>{% else %}Yes{% endif %}
+              {% if p.unsubscribe_inferred %}<small title="Recovered from the unsubscribe log; matched to the last email sent before it.">Inferred</small>{% endif %}
+              {% else %}<span class="muted">—</span>{% endif %}
             </td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-      {% else %}
-      <p class="muted" style="margin:0.25rem 0 0;font-size:0.85rem;">
-        No one has unsubscribed using this campaign's link yet. Unsubscribe tracking applies to campaigns sent after it was enabled.
-      </p>
-      {% endif %}
-    </section>
-
-    <section class="card history-results">
-      <header class="card-header">
-        <div>
-          <h3>Recipient results</h3>
-          <p class="muted">{{ all_results|length }} result{{ 's' if all_results|length != 1 else '' }} recorded</p>
-        </div>
-        <div class="history-results__filter" role="group" aria-label="Filter by status">
-          <a
-            href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID) }}"
-            class="button {% if status_filter == 'all' %}accent{% else %}ghost{% endif %}"
-          >All</a>
-          <a
-            href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID, status='sent') }}"
-            class="button {% if status_filter == 'sent' %}accent{% else %}ghost{% endif %}"
-          >Sent</a>
-          <a
-            href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID, status='failed') }}"
-            class="button {% if status_filter == 'failed' %}accent{% else %}ghost{% endif %}"
-          >Failed</a>
-          <a
-            href="{{ url_for('campaign_history_detail', send_id=send.SEND_ID, status='pending') }}"
-            class="button {% if status_filter == 'pending' %}accent{% else %}ghost{% endif %}"
-          >Pending</a>
-        </div>
-      </header>
-
-      {% if results %}
-      <div class="recipient-table-scroll">
-        <table class="history-results__table">
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">Email</th>
-              <th scope="col">First name</th>
-              <th scope="col">Last name</th>
-              <th scope="col">Status</th>
-              <th scope="col">Error</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for r in results %}
-            <tr class="history-results__row--{{ r.STATUS }}">
-              <td>{{ loop.index }}</td>
-              <td>{{ r.EMAIL }}</td>
-              <td>{{ r.FIRSTNAME or '—' }}</td>
-              <td>{{ r.LASTNAME or '—' }}</td>
-              <td>
-                {% set status_class = 'status-pill muted' %}
-                {% if r.STATUS == 'sent' %}
-                  {% set status_class = 'status-pill success' %}
-                {% elif r.STATUS == 'failed' %}
-                  {% set status_class = 'status-pill danger' %}
-                {% endif %}
-                <span class="{{ status_class }}">{{ r.STATUS|capitalize }}</span>
-              </td>
-              <td class="history-results__error">{{ r.ERROR_MESSAGE or '—' }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% else %}
-      <p class="muted" style="padding: 1rem;">No results match this filter.</p>
-      {% endif %}
-    </section>
-  </div>
-
-  <div class="confirm-footer card soft">
-    <a href="{{ url_for('index') }}" class="button ghost full-width">Back to campaign history</a>
-  </div>
+      <p class="muted people-empty" data-people-empty hidden>No one matches.</p>
+    </div>
+  </section>
 </div>
 <script>
   (function () {
-    const nodes = document.querySelectorAll("[data-datetime]");
-    nodes.forEach((el) => {
-      const raw = el.getAttribute("data-datetime");
-      if (!raw) return;
-      let d = new Date(raw);
-      if (Number.isNaN(d.getTime())) {
-        d = new Date(raw + "Z");
-        if (Number.isNaN(d.getTime())) return;
-      }
-      try {
-        el.textContent = d.toLocaleString(undefined, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        });
-      } catch {
-        // ignore formatting errors
-      }
+    const root = document.querySelector("[data-people]");
+    const metricBar = root.querySelector(".metrics");
+    const body = root.querySelector("tbody");
+    const search = root.querySelector("[data-people-search]");
+    const count = root.querySelector("[data-people-count]");
+    const empty = root.querySelector("[data-people-empty]");
+    let group = root.dataset.active;
+
+    function apply() {
+      const rows = [...body.rows];
+      const term = search.value.trim().toLowerCase();
+      let shown = 0;
+      rows.forEach((row) => {
+        const match = (group === "all" || row.dataset.groups.split(" ").includes(group)) && row.dataset.search.includes(term);
+        row.hidden = !match;
+        if (match) shown += 1;
+      });
+      metricBar.querySelectorAll("[data-group]").forEach((m) => m.setAttribute("aria-pressed", String(m.dataset.group === group)));
+      count.textContent = shown === rows.length ? `${rows.length} people` : `${shown} of ${rows.length} people`;
+      empty.hidden = shown > 0;
+    }
+
+    metricBar.addEventListener("click", (event) => {
+      const m = event.target.closest("[data-group]");
+      if (!m) return;
+      group = m.dataset.group;
+      const url = new URL(window.location);
+      if (group === "all") url.searchParams.delete("status");
+      else url.searchParams.set("status", group);
+      history.replaceState(null, "", url);
+      apply();
     });
+    search.addEventListener("input", apply);
+    document.addEventListener("DOMContentLoaded", apply);
+
+    // While sending, swap in fresh results without losing the filter, search or scroll position.
+    window.refreshPeople = async () => {
+      const resp = await fetch(window.location.href);
+      if (!resp.ok) return;
+      const page = new DOMParser().parseFromString(await resp.text(), "text/html");
+      const next = page.querySelector("[data-people]");
+      if (!next) return;
+      metricBar.innerHTML = next.querySelector(".metrics").innerHTML;
+      body.innerHTML = next.querySelector("tbody").innerHTML;
+      window.localizeTimes(body);
+      if (!metricBar.querySelector(`[data-group="${group}"]`)) group = "all";
+      apply();
+    };
   })();
 </script>
 {% if send.STATUS in ('running', 'paused', 'queued') %}
@@ -282,6 +204,7 @@
   const progressSuccessRate = document.getElementById("progressSuccessRate");
 
   let pollTimer = null;
+  let lastDone = {{ send.SENT_COUNT|int + send.FAILED_COUNT|int }};
 
   function formatDurationShort(seconds) {
     const s = Math.max(0, Math.round(seconds || 0));
@@ -294,7 +217,7 @@
   }
 
   function displayStatus(s) {
-    if (s === "running") return "In Progress";
+    if (s === "running") return "In progress";
     const t = (s || "").trim();
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
   }
@@ -307,6 +230,7 @@
     if (!isActive && pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+      window.location.reload(); // Finished: show final results.
     }
   }
 
@@ -320,6 +244,10 @@
       const total = d.total || 1;
       const pending = d.pending || 0;
       const done = sent + failed;
+      if (done !== lastDone) {
+        lastDone = done;
+        window.refreshPeople().catch(() => {});
+      }
       const pct = Math.round((done / total) * 100);
       progressLabel.textContent = done + " / " + total;
       progressPercent.textContent = pct + "%";

@@ -64,6 +64,40 @@ def build_unsubscribe_url(token: str, mode: str | None = None, send_id: str | No
     return _build_unsubscribe_url(token, mode, send_id)
 
 
+def tracking_base_url() -> str:
+    """Public origin serving the open-tracking image; empty means tracking is off."""
+    return (os.getenv("TRACKING_BASE_URL") or "").strip().rstrip("/")
+
+
+def build_open_pixel_url(open_token: str | None) -> str | None:
+    base = tracking_base_url()
+    if not base or not open_token:
+        return None
+    return f"{base}/o/{open_token}.gif"
+
+
+_BODY_TAG = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def insert_open_pixel(html: str, pixel_url: str) -> str:
+    """Add the 1x1 tracking image at the top of the body.
+
+    Top rather than bottom because Gmail clips long emails. A <body> inside a
+    conditional comment (Outlook-only markup) is skipped.
+    """
+    img = (
+        f'<img src="{pixel_url}" width="1" height="1" alt="" border="0" '
+        'style="display:block;width:1px;height:1px;border:0;" />'
+    )
+    comments = [m.span() for m in _HTML_COMMENT.finditer(html)]
+    for m in _BODY_TAG.finditer(html):
+        if not any(start <= m.start() < end for start, end in comments):
+            return html[:m.end()] + img + html[m.end():]
+    end = html.lower().rfind("</body>")
+    return html[:end] + img + html[end:] if end != -1 else html + img
+
+
 _jinja = Environment(loader=BaseLoader(), autoescape=False)
 
 
@@ -116,6 +150,7 @@ def render_for_recipient(
     *,
     mode: str | None = None,
     send_id: str | None = None,
+    open_pixel_url: str | None = None,
 ) -> str:
     unsubscribe_url = _build_unsubscribe_url(token, mode, send_id)
     template = _jinja.from_string(html)
@@ -128,7 +163,8 @@ def render_for_recipient(
         "LASTNAME": last_name or "",
         "UNSUBSCRIBE_URL": unsubscribe_url,
     }
-    return template.render(**ctx)
+    rendered = template.render(**ctx)
+    return insert_open_pixel(rendered, open_pixel_url) if open_pixel_url else rendered
 
 
 

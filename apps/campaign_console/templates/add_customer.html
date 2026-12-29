@@ -63,6 +63,15 @@
             <option value="0">Unsubscribed</option>
           </select>
         </label>
+        <label class="customer-subscription-filter">
+          <span>Sort by</span>
+          <select data-customers-sort>
+            <option value="">Newest</option>
+            <option value="open_rate_desc">Highest open rate</option>
+            <option value="open_rate_asc">Lowest open rate</option>
+            <option value="last_opened">Opened most recently</option>
+          </select>
+        </label>
         <label class="customer-tag-filter">
           <span>Filter by tag</span>
           <select data-customers-tag-filter>
@@ -92,6 +101,7 @@
               <th>Phone</th>
               <th>Tags</th>
               <th>Status</th>
+              <th title="Estimated from campaigns with open tracking">Est. opens</th>
               <th>Comments</th>
               <th class="th-select"><input type="checkbox" data-bulk-select-all aria-label="Select all on this page" /></th>
             </tr>
@@ -170,6 +180,11 @@
               </div>
             </div>
           </div>
+          <section class="customer-opens" data-customer-opens hidden>
+            <span class="form-label">Campaign opens (estimated)</span>
+            <p class="muted" data-customer-opens-summary></p>
+            <ul data-customer-opens-list></ul>
+          </section>
           <div class="form-actions">
             <button type="button" class="btn danger" data-modal-delete hidden>Delete customer</button>
             <div class="form-actions__group">
@@ -483,6 +498,7 @@
       customers: [],
       allTags: [],
       filterSubscribed: "",
+      sort: "",
       filterTagId: "",
       mode: "create",
       activeId: null,
@@ -633,6 +649,51 @@
       note.hidden = !text;
     }
 
+    function formatOpenDate(iso) {
+      const when = iso ? new Date(iso) : null;
+      if (!when || Number.isNaN(when.getTime())) return "";
+      return when.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    }
+
+    function describeOpens(opens) {
+      if (!opens || !opens.sent) return "";
+      return `${opens.opened} of ${opens.sent} (${Math.round((100 * opens.opened) / opens.sent)}%)`;
+    }
+
+    async function loadCustomerOpens(customer) {
+      const section = elements.form.querySelector("[data-customer-opens]");
+      if (!section) return;
+      const summary = section.querySelector("[data-customer-opens-summary]");
+      const list = section.querySelector("[data-customer-opens-list]");
+      section.hidden = true;
+      list.innerHTML = "";
+      if (!customer || !customer.opens) return;
+      summary.textContent = `Opened ${describeOpens(customer.opens)}`;
+      section.hidden = false;
+      try {
+        const mode = document.body.dataset.dbMode === "test" ? "test" : "production";
+        const response = await authorizedFetch(`/api/customers/${customer.id}/opens?db_mode=${mode}`);
+        if (!response.ok) throw new Error("Server returned an error.");
+        const data = await response.json();
+        if (state.activeId !== customer.id) return; // Another customer was opened meanwhile.
+        (data.campaigns || []).forEach((c) => {
+          const item = document.createElement("li");
+          const name = document.createElement("span");
+          name.textContent = c.campaign;
+          const result = document.createElement("span");
+          result.className = "muted";
+          result.textContent = c.first_opened
+            ? `Opened ${formatOpenDate(c.first_opened)}`
+            : c.automatic ? "Loaded automatically" : "Not opened";
+          item.append(name, result);
+          list.appendChild(item);
+        });
+      } catch (error) {
+        console.error("loadCustomerOpens failed:", error);
+        if (state.activeId === customer.id) summary.textContent += " · Unable to load campaign details.";
+      }
+    }
+
     function renderCustomers() {
       elements.tableBody.innerHTML = "";
       if (!state.customers.length) {
@@ -679,6 +740,23 @@
           statusTd.appendChild(note);
         }
         row.appendChild(statusTd);
+
+        const opensTd = document.createElement("td");
+        opensTd.textContent = describeOpens(customer.opens) || "—";
+        const openNotes = [];
+        if (customer.opens && customer.opens.last_opened) {
+          openNotes.push(`Last ${formatOpenDate(customer.opens.last_opened)}`);
+        }
+        if (customer.opens && customer.opens.automatic) {
+          openNotes.push(`${customer.opens.automatic} automatic`);
+        }
+        if (openNotes.length) {
+          const note = document.createElement("small");
+          note.className = "unsubscribe-note";
+          note.textContent = openNotes.join(" · ");
+          opensTd.appendChild(note);
+        }
+        row.appendChild(opensTd);
 
         const commentsTd = document.createElement("td");
         const comments = customer.comments || "";
@@ -921,6 +999,9 @@
         if (state.filterSubscribed === "1" || state.filterSubscribed === "0") {
           params.set("subscribed", state.filterSubscribed);
         }
+        if (state.sort) {
+          params.set("sort", state.sort);
+        }
 
         const response = await authorizedFetch(`/api/customers?${params.toString()}`);
         if (!response.ok) {
@@ -1154,6 +1235,7 @@
       }
 
       updateSendEmailButton(customer);
+      loadCustomerOpens(customer);
 
       if (elements.csvTemplateHint) {
         elements.csvTemplateHint.hidden = mode !== "create";
@@ -2006,6 +2088,14 @@
       });
     }
 
+    const sortSelect = root.querySelector("[data-customers-sort]");
+    if (sortSelect) {
+      sortSelect.addEventListener("change", (event) => {
+        state.sort = event.target.value || "";
+        state.page = 1;
+        loadCustomers();
+      });
+    }
     if (elements.subscriptionFilterSelect) {
       elements.subscriptionFilterSelect.addEventListener("change", (event) => {
         state.filterSubscribed = (event.target.value || "").trim();

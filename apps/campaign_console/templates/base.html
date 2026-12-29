@@ -62,6 +62,10 @@
             <span class="header-stat__label">Unsubscribed</span>
             <span class="header-stat__value header-stat__num header-stat__num--alert" data-stat="unsubscribed" aria-label="{{ customer_stats.unsubscribed }} unsubscribed customers">{{ customer_stats.unsubscribed }}</span>
           </div>
+          <div class="header-stat header-stat--opens" data-stat-opens title="{{ header_opens.detail }}">
+            <span class="header-stat__label">Open rate</span>
+            <span class="header-stat__value header-stat__num" data-stat="open-rate">{{ header_opens.rate }}</span>
+          </div>
         </div>
         {% endif %}
         <div class="header-actions">
@@ -129,7 +133,7 @@
           {% endif %}
           {% if g.user %}
           <div class="session-controls">
-            <span class="session-user">Signed in as {{ g.user.username }}</span>
+            <span class="session-user" title="Signed in as {{ g.user.username }}">{{ g.user.username }}</span>
             <a href="{{ url_for('logout') }}" class="nav-link nav-link--ghost">Sign out</a>
           </div>
           {% endif %}
@@ -275,6 +279,18 @@
       {% endif %}
     </div>
     <script>
+      // <time data-local="ISO"> → short date in the viewer's timezone, full date and time on hover.
+      window.localizeTimes = (root) => root.querySelectorAll("time[data-local]").forEach((el) => {
+        const d = new Date(el.dataset.local);
+        if (Number.isNaN(d.getTime())) return;
+        const sameYear = d.getFullYear() === new Date().getFullYear();
+        el.textContent = d.toLocaleString(undefined, {
+          month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }),
+          ...(el.hasAttribute("data-with-time") ? { hour: "numeric", minute: "2-digit" } : {}),
+        });
+        el.title = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+      });
+      window.localizeTimes(document);
       document.addEventListener("click", (event) => {
         if (event.target.matches(".flash-dismiss")) {
           event.target.closest(".flash").remove();
@@ -517,6 +533,11 @@
                 "aria-label",
                 data.unsubscribed + " unsubscribed customers"
               );
+            }
+            const opensEl = root.querySelector("[data-stat-opens]");
+            if (opensEl && data.opens) {
+              opensEl.title = data.opens.detail;
+              opensEl.querySelector('[data-stat="open-rate"]').textContent = data.opens.rate;
             }
             if (subValueRow) {
               subValueRow.setAttribute(

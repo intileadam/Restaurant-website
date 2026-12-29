@@ -51,5 +51,8 @@ services:
         sync: false
       - key: BASE_URL_PUBLIC
         sync: false
+      # Origin of the open-tracking image; unset turns tracking off.
+      - key: TRACKING_BASE_URL
+        value: https://console.casadelpollo.com
       - key: UNSUBSCRIBE_PATH
         sync: false

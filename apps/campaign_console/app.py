@@ -42,6 +42,8 @@ from mailer.render import (
     render_for_recipient,
     render_for_test,
     build_unsubscribe_url,
+    build_open_pixel_url,
+    tracking_base_url,
 )
 from mailer.sse import GLOBAL_BUS, create_send_session, get_send_session, finish_send_session, evict_stale_sessions
 
@@ -119,7 +121,7 @@ LOCKOUT_MINUTES = int(os.getenv("AUTH_LOCKOUT_MINUTES", "15"))
 SESSION_LIFETIME_HOURS = int(os.getenv("AUTH_SESSION_HOURS", "12"))
 APP_PORTAL_HOSTNAME = os.getenv("APP_PORTAL_HOSTNAME", "console.casadelpollo.com")
 MIN_PASSWORD_LENGTH = int(os.getenv("AUTH_MIN_PASSWORD_LENGTH", "12"))
-PUBLIC_ENDPOINTS = {"login", "static", "logs_stream"}
+PUBLIC_ENDPOINTS = {"login", "static", "logs_stream", "open_pixel"}
 CUSTOMER_MODE_SESSION_KEY = "customer_table_mode"
 CUSTOMER_MODE_DEFAULT = "production"
 CUSTOMER_MODE_CHOICES = {"production", "test"}
@@ -574,7 +576,23 @@ def _inject_customer_mode():
         except Exception as exc:
             app.logger.warning("Unable to load customer subscription stats: %s", exc)
             ctx["customer_stats"] = None
+        ctx["header_opens"] = _header_open_stats()
     return ctx
+
+
+def _header_open_stats() -> dict:
+    """Overall open rate for the header, for the current DB mode."""
+    try:
+        o = dbmod.fetch_overall_open_stats(getattr(g, "db_mode", CUSTOMER_MODE_DEFAULT))
+    except Exception as exc:
+        app.logger.warning("Unable to load overall open stats: %s", exc)
+        o = {"sent": 0, "opened": 0, "automatic": 0, "campaigns": 0}
+    if not o["sent"]:
+        return {"rate": "—", "detail": "No campaigns sent with open tracking yet."}
+    detail = f"Estimated: {o['opened']} of {o['sent']} emails opened across {o['campaigns']} campaign{'' if o['campaigns'] == 1 else 's'}."
+    if o["automatic"]:
+        detail += f" {o['automatic']} more loaded automatically by the mail app (not counted)."
+    return {"rate": _percent_of(o["opened"], o["sent"]), "detail": detail}
 
 
 def _db_value_to_bytes(value) -> bytes:
@@ -679,6 +697,8 @@ def _password_matches(user_row, candidate: str) -> bool:
 def _load_logged_in_user():
     """Attach the current user to flask.g and gate non-public endpoints."""
     g.user = None
+    if request.endpoint == "open_pixel":
+        return  # Fetched by mail apps: no session, cookies or user lookup.
     user_id = session.get(LOGIN_SESSION_KEY)
     if user_id:
         try:
@@ -775,7 +795,28 @@ def _serialize_customer(row) -> dict | None:
         "is_subscribed": _bool_from_db(row.get("IS_SUBSCRIBED")),
         "tags": tags,
         "unsubscribe": row.get("unsubscribe"),
+        "opens": row.get("opens"),
     }
+
+
+def _utc_iso(value: datetime | None) -> str | None:
+    return f"{value.isoformat()}Z" if value else None
+
+
+def _attach_open_stats(rows: list[dict]) -> None:
+    """Add row["opens"] = {sent, opened, automatic, last_opened} for customers sent tracked campaigns.
+
+    Best effort, like _attach_unsubscribe_info.
+    """
+    try:
+        stats = dbmod.fetch_open_stats_for_customers(g.db_mode, [r["CUSTID"] for r in rows if r])
+    except Exception as exc:
+        app.logger.warning("Could not load open stats: %s", exc)
+        return
+    for r in rows:
+        st = stats.get(int(r["CUSTID"])) if r else None
+        if st:
+            r["opens"] = {**st, "last_opened": _utc_iso(st["last_opened"])}
 
 
 def _attach_unsubscribe_info(rows: list[dict]) -> None:
@@ -1128,7 +1169,63 @@ def index():
     except Exception as exc:
         app.logger.warning("Could not load unsubscribe counts: %s", exc)
         unsub_counts = {}
-    return render_template("history.html", sends=sends, unsub_counts=unsub_counts, mode_filter=mode_filter or "all")
+    try:
+        open_stats = dbmod.fetch_open_stats_for_sends([s["SEND_ID"] for s in sends])
+    except Exception as exc:
+        app.logger.warning("Could not load open stats: %s", exc)
+        open_stats = {}
+    return render_template(
+        "history.html",
+        sends=sends,
+        unsub_counts=unsub_counts,
+        open_stats=open_stats,
+        mode_filter=mode_filter or "all",
+    )
+
+
+# A 1x1 transparent GIF.
+_PIXEL_GIF = bytes.fromhex(
+    "47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"
+)
+_OPEN_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _classify_open_client(user_agent: str | None) -> str:
+    """Who fetched the tracking image: 'gmail', 'yahoo', 'automatic' or 'other'.
+
+    Apple Mail Privacy Protection preloads images with the bare agent "Mozilla/5.0",
+    whether or not the person reads the email.
+    """
+    ua = (user_agent or "").strip()
+    if ua in ("", "Mozilla/5.0"):
+        return "automatic"
+    lowered = ua.lower()
+    if "googleimageproxy" in lowered:
+        return "gmail"
+    if "yahoomailproxy" in lowered:
+        return "yahoo"
+    return "other"
+
+
+@app.get("/o/<token>.gif")
+def open_pixel(token: str):
+    """Open-tracking image. Always returns the image, whatever happens to the recording."""
+    if request.method == "GET" and _OPEN_TOKEN_PATTERN.match(token):
+        try:
+            user_agent = request.headers.get("User-Agent")
+            dbmod.record_open(token, _classify_open_client(user_agent), user_agent)
+        except Exception as exc:
+            app.logger.warning("Could not record email open: %s", exc)
+    return Response(
+        _PIXEL_GIF,
+        mimetype="image/gif",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0"},
+    )
+
+
+@app.template_filter("percent_of")
+def _percent_of(part, whole) -> str:
+    return f"{round(100 * part / whole)}%" if whole else "—"
 
 
 @app.template_filter("target_tags")
@@ -1625,6 +1722,7 @@ def list_customers_api():
         subscribed_filter = True
     elif subscribed_raw in ("0", "false"):
         subscribed_filter = False
+    sort = _optional_field(request.args, "sort")
     per_page = _parse_int(request.args.get("per_page"), 25, minimum=1, maximum=100)
     page = _parse_int(request.args.get("page"), 1, minimum=1, maximum=1000)
     offset = (page - 1) * per_page
@@ -1633,6 +1731,8 @@ def list_customers_api():
             search=search_term,
             tag_ids=tag_ids if tag_ids else None,
             subscribed=subscribed_filter,
+            sort=sort,
+            mode=g.db_mode,
             limit=per_page,
             offset=offset,
         )
@@ -1649,6 +1749,8 @@ def list_customers_api():
                     search=search_term,
                     tag_ids=tag_ids if tag_ids else None,
                     subscribed=subscribed_filter,
+                    sort=sort,
+                    mode=g.db_mode,
                     limit=per_page,
                     offset=offset,
                 )
@@ -1656,6 +1758,7 @@ def list_customers_api():
         app.logger.exception("Failed to fetch customers")
         return jsonify({"error": f"Unable to load customers: {e}"}), 500
     _attach_unsubscribe_info(rows)
+    _attach_open_stats(rows)
     serialized = [_serialize_customer(row) for row in rows]
     if total > 0:
         total_pages = max(1, math.ceil(total / per_page))
@@ -1692,10 +1795,37 @@ def get_customer_api(cust_id: int):
     table = dbmod.get_customer_table_name()
     row["tags"] = dbmod.get_customer_tags(table, cust_id)
     _attach_unsubscribe_info([row])
+    _attach_open_stats([row])
     out = _serialize_customer(row)
     if not out:
         return jsonify({"error": "Customer not found."}), 404
     response = jsonify({"customer": out})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/customers/<int:cust_id>/opens")
+def customer_opens_api(cust_id: int):
+    """Per-campaign open history for one customer (tracked campaigns only)."""
+    try:
+        rows = dbmod.fetch_customer_open_history(g.db_mode, cust_id)
+    except Exception:
+        app.logger.exception("Failed to load open history for customer %s", cust_id)
+        return jsonify({"error": "Unable to load open history."}), 500
+    response = jsonify({
+        "campaigns": [
+            {
+                "send_id": r["SEND_ID"],
+                "campaign": r["CAMPAIGN_NAME"] or r["CAMPAIGN_FILE"],
+                "sent_at": _utc_iso(r["ATTEMPTED_AT"]),
+                "first_opened": _utc_iso(r["FIRST_OPENED_AT"]),
+                "last_opened": _utc_iso(r["LAST_OPENED_AT"]),
+                "open_count": int(r["OPEN_COUNT"] or 0),
+                "automatic": bool(r["AUTO_OPENED_AT"]) and not r["FIRST_OPENED_AT"],
+            }
+            for r in rows
+        ]
+    })
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -2562,6 +2692,7 @@ def queue_campaign_post():
             restrict_start=restrict_start_utc,
             restrict_end=restrict_end_utc,
             target_tags=tag_names,
+            open_tracking=bool(tracking_base_url()),
         )
         dbmod.bulk_insert_send_recipients(send_id, recipients)
         dbmod.activate_campaign_send(send_id)
@@ -2814,6 +2945,7 @@ def customer_subscription_stats_api():
             "subscribed": stats["subscribed"],
             "total": stats["total"],
             "unsubscribed": stats["unsubscribed"],
+            "opens": _header_open_stats(),
         }
     )
 
@@ -2987,14 +3119,6 @@ def campaign_history_detail(send_id: str):
         flash("Campaign send not found.", "error")
         return redirect(url_for("campaign_history"))
 
-    status_filter = request.args.get("status")
-    if status_filter and status_filter not in ("sent", "failed", "pending"):
-        status_filter = None
-
-    filtered_results = results
-    if status_filter:
-        filtered_results = [r for r in results if r["STATUS"] == status_filter]
-
     # Stored restrict times are UTC; surface Pacific for display
     restrict_start_display = ""
     restrict_end_display = ""
@@ -3008,16 +3132,62 @@ def campaign_history_detail(send_id: str):
         app.logger.warning("Could not load unsubscribes for %s: %s", send_id, exc)
         unsubscribes = []
 
+    tracked = bool(send_row.get("OPEN_TRACKING"))
+    people = _campaign_people(results, unsubscribes, tracked)
+    counts = {key: sum(1 for p in people if key in p["groups"]) for key in CAMPAIGN_PEOPLE_GROUPS}
+    show = request.args.get("status")
+    duration = None
+    if send_row.get("FINISHED_AT") and send_row.get("STARTED_AT"):
+        duration = _format_duration(int((send_row["FINISHED_AT"] - send_row["STARTED_AT"]).total_seconds()))
+
     return render_template(
         "history_detail.html",
         send=send_row,
-        unsubscribes=unsubscribes,
-        results=filtered_results,
-        all_results=results,
-        status_filter=status_filter or "all",
+        people=people,
+        counts=counts,
+        tracked=tracked,
+        active_group=show if show in CAMPAIGN_PEOPLE_GROUPS and counts[show] else "all",
+        duration=duration,
         restrict_start_display=restrict_start_display,
         restrict_end_display=restrict_end_display,
     )
+
+
+CAMPAIGN_PEOPLE_GROUPS = ("sent", "opened", "not_opened", "automatic", "unsubscribed", "failed", "pending")
+
+
+def _campaign_people(results: list[dict], unsubscribes: list[dict], tracked: bool) -> list[dict]:
+    """One entry per recipient with everything that happened to them, plus the groups they belong to.
+
+    'opened', 'automatic' and 'not_opened' are mutually exclusive and only used for tracked sends.
+    """
+    by_id = {u["CUSTID"]: u for u in unsubscribes if u.get("CUSTID") is not None}
+    by_email = {(u.get("EMAIL") or "").lower(): u for u in unsubscribes}
+    people = []
+    for r in results:
+        unsub = by_id.get(r.get("CUSTID")) or by_email.get((r.get("EMAIL") or "").lower())
+        status = "pending" if r["STATUS"] == "sending" else r["STATUS"]
+        groups = [status]
+        if tracked and status == "sent":
+            if r.get("FIRST_OPENED_AT"):
+                groups.append("opened")
+            else:
+                groups.append("automatic" if r.get("AUTO_OPENED_AT") else "not_opened")
+        if unsub:
+            groups.append("unsubscribed")
+        people.append({
+            "name": " ".join(p for p in (r.get("FIRSTNAME"), r.get("LASTNAME")) if p),
+            "email": r["EMAIL"],
+            "status": status,
+            "error": r.get("ERROR_MESSAGE"),
+            "first_opened": r.get("FIRST_OPENED_AT"),
+            "last_opened": r.get("LAST_OPENED_AT"),
+            "open_count": int(r.get("OPEN_COUNT") or 0),
+            "unsubscribed_at": unsub.get("OCCURRED_AT") if unsub else None,
+            "unsubscribe_inferred": bool(unsub) and unsub.get("SOURCE") == "audit_log",
+            "groups": groups,
+        })
+    return people
 
 
 # ── Scheduler ────────────────────────────────────────────────────
@@ -3067,6 +3237,7 @@ def _process_one_batch(send_row: dict, worker_id: str):
     mode = send_row.get("MODE", CUSTOMER_MODE_DEFAULT)
     batch_size = int(send_row.get("BATCH_SIZE") or 25)
     delay_ms = int(send_row.get("DELAY_MS") or 0)
+    open_tracking = bool(send_row.get("OPEN_TRACKING"))
 
     interrupted = dbmod.fail_interrupted_recipients(send_id)
     if interrupted:
@@ -3126,7 +3297,10 @@ def _process_one_batch(send_row: dict, worker_id: str):
                     dbmod.mark_recipient_failed(result_id, str(e))
                     continue
 
-                html = render_for_recipient(raw_html, firstname, lastname, token, mode=mode, send_id=send_id)
+                html = render_for_recipient(
+                    raw_html, firstname, lastname, token, mode=mode, send_id=send_id,
+                    open_pixel_url=build_open_pixel_url(r.get("OPEN_TOKEN")) if open_tracking else None,
+                )
                 try:
                     msg = smtp.build_message(
                         to_addr, subject, html,
