@@ -1015,7 +1015,11 @@ def update_user_password(user_id: int, *, password_hash: str, password_algo: str
 
 # ── Campaign history ─────────────────────────────────────────────
 
-CLAIM_STALE_SECONDS = 120
+# The sending worker renews its claim before every email, so a claim this old means it
+# died. Must exceed the longest gap between emails (DELAY_MS_MAX plus SMTP retries).
+CLAIM_STALE_SECONDS = 300
+# A recipient stuck in 'sending' this long was interrupted mid-email.
+INTERRUPTED_AFTER_SECONDS = 600
 
 
 def ensure_campaign_tables():
@@ -1088,12 +1092,15 @@ def ensure_campaign_tables():
             STATUS        VARCHAR(20)  NOT NULL DEFAULT 'pending',
             ERROR_MESSAGE TEXT         NULL,
             ATTEMPTED_AT  DATETIME     NULL,
+            SENT_BY       VARCHAR(64)  NULL,
             INDEX idx_send_id (SEND_ID),
             INDEX idx_send_status (SEND_ID, STATUS)
         )
         """)
         _result_migrations = [
             ("CUSTID", "INT NULL"),
+            # Scheduler process (host:pid) that sent this email.
+            ("SENT_BY", "VARCHAR(64) NULL"),
         ]
         for col, col_type in _result_migrations:
             try:
@@ -1251,6 +1258,53 @@ def fetch_pending_recipients(send_id: str, limit: int = 25) -> list[dict]:
         cur.close()
 
 
+def claim_recipient(result_id: int, worker_id: str) -> bool:
+    """Atomically move one recipient from 'pending' to 'sending'.
+
+    Returns False if another process already took it. Every campaign email must be
+    preceded by a successful claim: this is what guarantees one copy per recipient.
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+        """
+        UPDATE CAMPAIGN_SEND_RESULTS
+        SET STATUS = 'sending', SENT_BY = %s, ATTEMPTED_AT = UTC_TIMESTAMP()
+        WHERE ID = %s AND STATUS = 'pending'
+        """,
+        (worker_id[:64], result_id),
+        )
+        return cur.rowcount == 1
+    finally:
+        cur.close()
+
+
+def fail_interrupted_recipients(send_id: str | None = None) -> int:
+    """Fail recipients stuck in 'sending' because their process died mid-email.
+
+    They are never retried automatically: the email may already have gone out.
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        sql = """
+        UPDATE CAMPAIGN_SEND_RESULTS
+        SET STATUS = 'failed',
+            ERROR_MESSAGE = 'Interrupted while sending; the email may have been sent.'
+        WHERE STATUS = 'sending'
+          AND TIMESTAMPDIFF(SECOND, ATTEMPTED_AT, UTC_TIMESTAMP()) > %s
+        """
+        params: list = [INTERRUPTED_AFTER_SECONDS]
+        if send_id:
+            sql += " AND SEND_ID = %s"
+            params.append(send_id)
+        cur.execute(sql, params)
+        return int(cur.rowcount or 0)
+    finally:
+        cur.close()
+
+
 def mark_recipient_sent(result_id: int):
     """Mark a single queued recipient as successfully sent."""
     conn = get_connection()
@@ -1259,7 +1313,7 @@ def mark_recipient_sent(result_id: int):
         cur.execute(
         """
         UPDATE CAMPAIGN_SEND_RESULTS
-        SET STATUS = 'sent', ATTEMPTED_AT = UTC_TIMESTAMP()
+        SET STATUS = 'sent', ERROR_MESSAGE = NULL, ATTEMPTED_AT = UTC_TIMESTAMP()
         WHERE ID = %s
         """,
         (result_id,),
@@ -1501,8 +1555,33 @@ def claim_send(send_id: str, worker_id: str) -> bool:
         cur.close()
 
 
-def release_claim(send_id: str):
-    """Clear the claim on a send after batch processing."""
+def renew_claim(send_id: str, worker_id: str) -> bool:
+    """Extend this worker's claim. Returns False if another worker now holds it."""
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+        """
+        UPDATE CAMPAIGN_SENDS
+        SET CLAIMED_AT = UTC_TIMESTAMP()
+        WHERE SEND_ID = %s AND CLAIMED_BY = %s
+        """,
+        (send_id, worker_id),
+        )
+        if cur.rowcount > 0:
+            return True
+        # MySQL reports 0 rows when CLAIMED_AT is already the current second.
+        cur.execute(
+        "SELECT 1 FROM CAMPAIGN_SENDS WHERE SEND_ID = %s AND CLAIMED_BY = %s",
+        (send_id, worker_id),
+        )
+        return cur.fetchone() is not None
+    finally:
+        cur.close()
+
+
+def release_claim(send_id: str, worker_id: str):
+    """Clear this worker's claim after batch processing; leaves other workers' claims alone."""
     conn = get_connection()
     cur = conn.cursor()
     try:
@@ -1510,9 +1589,9 @@ def release_claim(send_id: str):
         """
         UPDATE CAMPAIGN_SENDS
         SET CLAIMED_BY = NULL, CLAIMED_AT = NULL
-        WHERE SEND_ID = %s
+        WHERE SEND_ID = %s AND CLAIMED_BY = %s
         """,
-        (send_id,),
+        (send_id, worker_id),
         )
     finally:
         cur.close()
@@ -1650,7 +1729,7 @@ def fetch_sent_emails_for_send(send_id: str) -> set[str]:
 
 
 def count_send_results(send_id: str) -> dict[str, int]:
-    """Return counts of pending/sent/failed recipients for a send."""
+    """Return counts of pending/sending/sent/failed recipients for a send."""
     conn = get_connection()
     cur = conn.cursor()
     try:
@@ -1663,7 +1742,7 @@ def count_send_results(send_id: str) -> dict[str, int]:
         """,
         (send_id,),
         )
-        result = {"pending": 0, "sent": 0, "failed": 0}
+        result = {"pending": 0, "sending": 0, "sent": 0, "failed": 0}
         for row in cur.fetchall():
             result[row[0]] = int(row[1])
         return result

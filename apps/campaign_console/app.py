@@ -130,7 +130,11 @@ CSRF_SESSION_KEY = "_csrf_token"
 CSRF_FIELD_NAME = "csrf_token"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 SCHEDULER_POLL_INTERVAL = int(os.getenv("SCHEDULER_POLL_INTERVAL", "10"))
-SEND_SCHEDULER_ENABLED = os.getenv("SEND_SCHEDULER_ENABLED", "1").strip() not in ("0", "false", "no", "")
+# Only the deployed console sends campaigns by default. Local copies usually point at the
+# production database, so a second scheduler there would compete for live sends.
+SEND_SCHEDULER_ENABLED = os.getenv(
+    "SEND_SCHEDULER_ENABLED", "1" if _is_production_env() else "0"
+).strip().lower() not in ("0", "false", "no", "")
 _scheduler_thread = None
 _scheduler_last_tick = None
 
@@ -295,21 +299,13 @@ def _next_window_start(now: datetime, start_t: dt_time, end_t: dt_time, tz: Zone
     return next_start
 
 
-def _sleep_until_in_window(restrict_start: dt_time, restrict_end: dt_time) -> bool:
-    """Block until current UTC time is inside the send window (stored times are UTC). Returns True if we had to sleep (waited)."""
-    waited = False
-    while True:
-        now_utc = datetime.now(UTC)
-        tod = now_utc.timetz().replace(tzinfo=None) if now_utc.tzinfo else now_utc.time()
-        if _in_window(tod, restrict_start, restrict_end):
-            return waited
-        waited = True
-        next_start = _next_window_start(now_utc, restrict_start, restrict_end, UTC)
-        delta = (next_start - now_utc).total_seconds()
-        if delta > 0:
-            time_module.sleep(min(delta, 3600))
-        else:
-            time_module.sleep(60)
+def _outside_send_window(restrict_start_s: str | None, restrict_end_s: str | None) -> bool:
+    """True if restricted hours are set and the current UTC time is outside them (stored times are UTC)."""
+    start = _parse_time_string(restrict_start_s)
+    end = _parse_time_string(restrict_end_s)
+    if start is None or end is None or start == end:
+        return False
+    return not _in_window(datetime.now(UTC).time(), start, end)
 
 
 def estimate_completion_utc(
@@ -2537,6 +2533,14 @@ def queue_campaign_post():
         flash("Provide both start and end times for restricted hours, or leave both empty.", "error")
         return redirect(url_for("queue_campaign"))
 
+    if not SEND_SCHEDULER_ENABLED:
+        flash(
+            "Sending is turned off on this copy of the console. Use the live console, "
+            "or set SEND_SCHEDULER_ENABLED=1 to send from here.",
+            "error",
+        )
+        return redirect(url_for("queue_campaign"))
+
     active = dbmod.fetch_active_send()
     if active:
         flash("A campaign is already queued or in progress.", "error")
@@ -2619,7 +2623,7 @@ def send_progress(send_id: str):
     # Prefer recipient-row totals so progress stays accurate if aggregates lag.
     sent = counts.get("sent", 0)
     failed = counts.get("failed", 0)
-    pending = counts.get("pending", 0)
+    pending = counts.get("pending", 0) + counts.get("sending", 0)
     delay_ms = int(row.get("DELAY_MS") or 0)
     restrict_start_s = (row.get("RESTRICT_START") or "").strip() or None
     restrict_end_s = (row.get("RESTRICT_END") or "").strip() or None
@@ -3021,6 +3025,8 @@ def campaign_history_detail(send_id: str):
 
 def _ensure_scheduler():
     global _scheduler_thread
+    if not SEND_SCHEDULER_ENABLED:
+        return
     if _scheduler_thread is not None and _scheduler_thread.is_alive():
         return
     _scheduler_thread = threading.Thread(target=_scheduler_loop, daemon=True)
@@ -3029,7 +3035,7 @@ def _ensure_scheduler():
 
 def _scheduler_loop():
     global _scheduler_last_tick
-    worker_id = f"{socket.gethostname()}:{os.getpid()}"
+    worker_id = f"{socket.gethostname()[:50]}:{os.getpid()}"
     while True:
         time_module.sleep(SCHEDULER_POLL_INTERVAL)
         _scheduler_last_tick = time_module.monotonic()
@@ -3039,25 +3045,32 @@ def _scheduler_loop():
                 sends = dbmod.fetch_ready_sends()
                 for send_row in sends:
                     send_id = send_row["SEND_ID"]
+                    # Checked before claiming so a closed window never holds the claim.
+                    if _outside_send_window(send_row.get("RESTRICT_START"), send_row.get("RESTRICT_END")):
+                        continue
                     if not dbmod.claim_send(send_id, worker_id):
                         continue
                     try:
-                        _process_one_batch(send_row)
+                        _process_one_batch(send_row, worker_id)
                     except Exception:
                         app.logger.exception("Error processing batch for send %s", send_id)
                     finally:
-                        dbmod.release_claim(send_id)
+                        dbmod.release_claim(send_id, worker_id)
         except Exception:
             app.logger.exception("Scheduler tick failed; will retry next tick")
 
 
-def _process_one_batch(send_row: dict):
+def _process_one_batch(send_row: dict, worker_id: str):
     send_id = send_row["SEND_ID"]
     file = send_row["CAMPAIGN_FILE"]
     subject = send_row.get("SUBJECT") or ""
     mode = send_row.get("MODE", CUSTOMER_MODE_DEFAULT)
     batch_size = int(send_row.get("BATCH_SIZE") or 25)
     delay_ms = int(send_row.get("DELAY_MS") or 0)
+
+    interrupted = dbmod.fail_interrupted_recipients(send_id)
+    if interrupted:
+        app.logger.warning("Send %s: %s recipient(s) were interrupted mid-send; marked failed", send_id, interrupted)
 
     # Recipient rows are canonical; re-seed aggregates in case a prior batch
     # marked results but crashed before writing SENT_COUNT/FAILED_COUNT.
@@ -3072,19 +3085,10 @@ def _process_one_batch(send_row: dict):
         if bus:
             bus.emit(text)
 
-    # If restricted send hours are set, wait until we're inside the window (Pacific)
-    restrict_start_s = (send_row.get("RESTRICT_START") or "").strip() or None
-    restrict_end_s = (send_row.get("RESTRICT_END") or "").strip() or None
-    if restrict_start_s and restrict_end_s:
-        r_start = _parse_time_string(restrict_start_s)
-        r_end = _parse_time_string(restrict_end_s)
-        if r_start is not None and r_end is not None and r_start != r_end:
-            waited = _sleep_until_in_window(r_start, r_end)
-            if waited and bus:
-                bus.emit("Resumed within restricted send window.")
-
     batch = dbmod.fetch_pending_recipients(send_id, limit=batch_size)
     if not batch:
+        if counts["sending"]:
+            return  # An email is still unresolved; finish on a later tick.
         total = int(send_row.get("TOTAL_RECIPIENTS") or 0)
         emit(f"Done. Sent {sent_count}/{total}.")
         dbmod.update_campaign_send_finished(send_id, "completed", sent_count, failed_count)
@@ -3104,6 +3108,11 @@ def _process_one_batch(send_row: dict):
         with smtp.open_connection() as conn:
             for r in batch:
                 result_id = r["ID"]
+                if not dbmod.renew_claim(send_id, worker_id):
+                    app.logger.warning("Send %s: claim lost by %s; stopping batch", send_id, worker_id)
+                    return
+                if not dbmod.claim_recipient(result_id, worker_id):
+                    continue  # Already taken by another process.
                 to_addr = r["EMAIL"].strip()
                 firstname = r.get("FIRSTNAME")
                 lastname = r.get("LASTNAME")
@@ -3123,14 +3132,19 @@ def _process_one_batch(send_row: dict):
                         to_addr, subject, html,
                         list_unsubscribe_url=build_unsubscribe_url(token, mode, send_id),
                     )
-                    conn.send(msg, delay_ms=delay_ms)
-                    sent_count += 1
-                    emit(f"✔ Sent to {to_addr}")
-                    dbmod.mark_recipient_sent(result_id)
+                    conn.send(msg)
                 except Exception as e:
                     failed_count += 1
                     emit(f"✖ Failed for {to_addr}: {e}")
                     dbmod.mark_recipient_failed(result_id, str(e))
+                    continue
+
+                # Record the send before pausing, so a restart during the delay can't resend it.
+                dbmod.mark_recipient_sent(result_id)
+                sent_count += 1
+                emit(f"✔ Sent to {to_addr}")
+                if delay_ms:
+                    time_module.sleep(delay_ms / 1000.0)
 
         # Prefer results-table totals so the campaign tile matches recipient status
         # even if this process's in-memory counters drifted.
@@ -3141,8 +3155,7 @@ def _process_one_batch(send_row: dict):
             sess.sent_count = sent_count
             sess.failed_count = failed_count
 
-        remaining = dbmod.fetch_pending_recipients(send_id, limit=1)
-        if not remaining:
+        if not counts["pending"] and not counts["sending"]:
             total = int(send_row.get("TOTAL_RECIPIENTS") or 0)
             emit(f"Done. Sent {sent_count}/{total}.")
             dbmod.update_campaign_send_finished(send_id, "completed", sent_count, failed_count)
@@ -3190,6 +3203,7 @@ with app.app_context():
     except Exception as exc:
         print(f"WARNING: Could not create campaign history tables: {exc}", file=sys.stderr)
     try:
+        dbmod.fail_interrupted_recipients()
         repaired = dbmod.reconcile_finished_send_counts()
         if repaired:
             print(f"Reconciled SENT_COUNT/FAILED_COUNT on {repaired} finished campaign send(s).", file=sys.stderr)
