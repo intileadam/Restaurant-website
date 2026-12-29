@@ -2256,9 +2256,12 @@ def tags_page():
     """Render the tag management page (add/remove tags). Counts are all customers with the tag, not just subscribed."""
     try:
         all_tags = dbmod.list_tags(include_count=True, subscriber_aware=False)
+        load_failed = False
     except Exception:
+        app.logger.exception("Failed to load tags")
         all_tags = []
-    return render_template("tags.html", all_tags=all_tags)
+        load_failed = True
+    return render_template("tags.html", all_tags=all_tags, load_failed=load_failed)
 
 
 @app.get("/api/tags")
@@ -2284,8 +2287,9 @@ def create_tag_api():
     if not name:
         return jsonify({"error": "Tag name is required."}), 400
     try:
+        existing_ids = {t["id"] for t in dbmod.list_tags()}
         tag_id = dbmod.get_or_create_tag(name)
-        tags = dbmod.list_tags()
+        tags = dbmod.list_tags(include_count=True, subscriber_aware=False)
         tag = next((t for t in tags if t["id"] == tag_id), None)
         if not tag:
             tag = {"id": tag_id, "name": name}
@@ -2294,7 +2298,9 @@ def create_tag_api():
     except Exception as e:
         app.logger.exception("Failed to create tag")
         return jsonify({"error": str(e)}), 500
-    return jsonify({"tag": {"id": tag["id"], "name": tag["name"], "customer_count": 0}}), 201
+    created = tag_id not in existing_ids
+    item = {"id": tag["id"], "name": tag["name"], "customer_count": tag.get("customer_count", 0)}
+    return jsonify({"tag": item, "created": created}), 201 if created else 200
 
 
 @app.delete("/api/tags/<int:tag_id>")
