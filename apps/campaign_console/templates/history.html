@@ -92,6 +92,17 @@
 </div>
 <script>
   (function () {
+    // Click anywhere on a row to open it. Don't do this with a stretched link: older Safari
+    // ignores position:relative on table rows, so the link would cover the whole page.
+    document.querySelectorAll(".data-table__row-link").forEach((row) => {
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("a, button, form") || String(window.getSelection())) return;
+        const link = row.querySelector(".row-link");
+        if (event.metaKey || event.ctrlKey) window.open(link.href, "_blank");
+        else window.location.assign(link.href);
+      });
+    });
+
     const archiveModal = document.getElementById("archiveConfirmModal");
     const archiveTriggers = document.querySelectorAll("[data-archive-form-id]");
     const archiveConfirmSubmit = document.getElementById("archiveConfirmSubmit");
