@@ -1,157 +1,117 @@
 {% extends 'base.html' %} {% block content %}
-<section class="hero hero-utility">
-  <div class="hero-copy">
-    <p class="eyebrow">One-off emails</p>
+{% set filters = {'source': source_filter if source_filter != 'all' else None, 'status': status_filter if status_filter != 'all' else None, 'q': search or None} %}
+{% set mode_arg = mode_filter if mode_filter != 'all' else None %}
+{% set sources = {'website_signup': 'Website signup', 'console_welcome': 'Auto-welcome', 'console_manual': 'Sent manually'} %}
+<div class="campaigns" data-log>
+  <header class="page-bar">
     <h2>Welcome log</h2>
-    <p>Track welcome and individual emails sent from the console and website signup.</p>
-  </div>
-</section>
+    <nav class="segmented" aria-label="Filter by mode" data-log-part="modes">
+      {% for key, label in (('all', 'All'), ('production', 'Production'), ('test', 'Test')) %}
+      <a href="{{ url_for('welcome_log', mode=key if key != 'all' else None, **filters) }}" {% if mode_filter == key %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <p class="muted page-bar__note">Welcome and one-off emails sent from the console and website signup.</p>
+  </header>
 
-<form class="welcome-log-controls" method="get" action="{{ url_for('welcome_log') }}">
-  <div class="history-filter" role="group" aria-label="Filter by mode">
-    <a
-      href="{{ url_for('welcome_log', mode='all', source=source_filter if source_filter != 'all' else None, status=status_filter if status_filter != 'all' else None, q=search or None) }}"
-      class="button {% if mode_filter == 'all' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >All</a>
-    <a
-      href="{{ url_for('welcome_log', mode='production', source=source_filter if source_filter != 'all' else None, status=status_filter if status_filter != 'all' else None, q=search or None) }}"
-      class="button {% if mode_filter == 'production' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >Production</a>
-    <a
-      href="{{ url_for('welcome_log', mode='test', source=source_filter if source_filter != 'all' else None, status=status_filter if status_filter != 'all' else None, q=search or None) }}"
-      class="button {% if mode_filter == 'test' %}accent{% else %}ghost{% endif %} history-filter__button"
-    >Test</a>
-  </div>
-
-  <div class="welcome-log-controls__row">
-    <label class="welcome-log-field">
-      <span class="eyebrow">Source</span>
-      <select name="source">
-        <option value="" {% if source_filter == 'all' %}selected{% endif %}>All sources</option>
-        <option value="website_signup" {% if source_filter == 'website_signup' %}selected{% endif %}>Website signup</option>
-        <option value="console_welcome" {% if source_filter == 'console_welcome' %}selected{% endif %}>Console auto-welcome</option>
-        <option value="console_manual" {% if source_filter == 'console_manual' %}selected{% endif %}>Console manual</option>
+  <div class="card data-card">
+    <form class="toolbar" method="get" action="{{ url_for('welcome_log') }}" data-log-filters>
+      {% if mode_arg %}<input type="hidden" name="mode" value="{{ mode_arg }}" />{% endif %}
+      <input type="search" name="q" value="{{ search }}" placeholder="Search name, email or subject" aria-label="Search name, email or subject" class="toolbar__search" />
+      <select name="source" aria-label="Source">
+        <option value="">All sources</option>
+        {% for key, label in sources.items() %}
+        <option value="{{ key }}" {% if source_filter == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
       </select>
-    </label>
-    <label class="welcome-log-field">
-      <span class="eyebrow">Status</span>
-      <select name="status">
-        <option value="" {% if status_filter == 'all' %}selected{% endif %}>All statuses</option>
+      <select name="status" aria-label="Status">
+        <option value="">Sent and failed</option>
         <option value="sent" {% if status_filter == 'sent' %}selected{% endif %}>Sent</option>
         <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>Failed</option>
       </select>
-    </label>
-    <label class="welcome-log-field welcome-log-field--search">
-      <span class="eyebrow">Search</span>
-      <input type="search" name="q" value="{{ search }}" placeholder="Name, email, subject…" />
-    </label>
-    {% if mode_filter and mode_filter != 'all' %}
-    <input type="hidden" name="mode" value="{{ mode_filter }}" />
-    {% endif %}
-    <button type="submit" class="button accent">Apply</button>
+      <noscript><button type="submit" class="button ghost button--sm">Apply</button></noscript>
+    </form>
+
+    <div data-log-part="results" aria-live="polite">
+      {% if sends %}
+      <table class="data-table data-table--stack">
+        <thead>
+          <tr>
+            <th scope="col">Recipient</th>
+            <th scope="col">Email sent</th>
+            <th scope="col">Source</th>
+            <th scope="col">Date</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for send in sends %}
+          {% set display_name = ((send.FIRSTNAME or '') ~ ' ' ~ (send.LASTNAME or '')).strip() %}
+          <tr>
+            <td class="data-table__main">
+              {{ display_name or send.EMAIL }}
+              {% if send.MODE == 'test' %}<span class="badge badge--test">Test</span>{% endif %}
+              {% if display_name %}<small>{{ send.EMAIL }}</small>{% endif %}
+            </td>
+            <td data-label="Email sent">{{ send.SUBJECT or send.TEMPLATE_FILE }}{% if send.SUBJECT %}<small>{{ send.TEMPLATE_FILE }}</small>{% endif %}</td>
+            <td data-label="Source">{{ sources.get(send.SOURCE, send.SOURCE) }}</td>
+            <td data-label="Date">{% if send.SENT_AT %}<time data-local="{{ send.SENT_AT.isoformat() }}Z" data-with-time>{{ send.SENT_AT.strftime('%b %d, %Y %H:%M') }} UTC</time>{% else %}—{% endif %}</td>
+            <td data-label="Status">
+              {% if send.STATUS == 'failed' %}<span class="text-danger">Failed</span>{% if send.ERROR_MESSAGE %}<small>{{ send.ERROR_MESSAGE }}</small>{% endif %}
+              {% else %}{{ send.STATUS|capitalize }}{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <footer class="table-footer">
+        <span class="muted">{{ (page - 1) * per_page + 1 }}–{{ (page - 1) * per_page + sends|length }} of {{ total }}</span>
+        {% if total_pages > 1 %}
+        <nav class="pager" aria-label="Welcome log pages">
+          {% if page > 1 %}<a class="button ghost button--sm" href="{{ url_for('welcome_log', page=page-1, mode=mode_arg, **filters) }}">Previous</a>{% endif %}
+          {% if page < total_pages %}<a class="button ghost button--sm" href="{{ url_for('welcome_log', page=page+1, mode=mode_arg, **filters) }}">Next</a>{% endif %}
+        </nav>
+        {% endif %}
+      </footer>
+      {% else %}
+      <p class="muted people-empty">{% if mode_arg or filters.source or filters.status or filters.q %}Nothing matches these filters.{% else %}No welcome or one-off emails have been sent yet.{% endif %}</p>
+      {% endif %}
+    </div>
   </div>
-</form>
-
-{% if sends %}
-<div class="card welcome-log-table-wrap">
-  <p class="muted welcome-log-count">{{ total }} logged send{% if total != 1 %}s{% endif %}</p>
-  <div class="welcome-log-table-scroll">
-    <table class="welcome-log-table">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Recipient</th>
-          <th>Email</th>
-          <th>Template</th>
-          <th>Subject</th>
-          <th>Source</th>
-          <th>Mode</th>
-          <th>Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for send in sends %}
-        {% set display_name = ((send.FIRSTNAME or '') ~ ' ' ~ (send.LASTNAME or '')).strip() %}
-        <tr>
-          <td>
-            {% if send.SENT_AT %}
-            <time data-datetime="{{ send.SENT_AT.isoformat() }}Z">
-              {{ send.SENT_AT.strftime('%b %d, %Y at %I:%M %p') }}
-            </time>
-            {% else %}
-            —
-            {% endif %}
-          </td>
-          <td>{{ display_name or '—' }}</td>
-          <td>{{ send.EMAIL }}</td>
-          <td><code>{{ send.TEMPLATE_FILE }}</code></td>
-          <td>{{ send.SUBJECT or '—' }}</td>
-          <td>
-            <span class="badge badge--{{ send.SOURCE }}">
-              {% if send.SOURCE == 'website_signup' %}Website signup
-              {% elif send.SOURCE == 'console_welcome' %}Auto-welcome
-              {% elif send.SOURCE == 'console_manual' %}Manual
-              {% else %}{{ send.SOURCE }}{% endif %}
-            </span>
-          </td>
-          <td><span class="badge badge--{{ send.MODE }}">{{ send.MODE|capitalize }}</span></td>
-          <td>
-            <span class="badge badge--{{ send.STATUS }}">{{ send.STATUS|capitalize }}</span>
-            {% if send.STATUS == 'failed' and send.ERROR_MESSAGE %}
-            <p class="muted welcome-log-error">{{ send.ERROR_MESSAGE }}</p>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-
-  {% if total_pages > 1 %}
-  <nav class="welcome-log-pagination" aria-label="Welcome log pages">
-    {% if page > 1 %}
-    <a
-      class="button ghost"
-      href="{{ url_for('welcome_log', page=page-1, mode=mode_filter if mode_filter != 'all' else None, source=source_filter if source_filter != 'all' else None, status=status_filter if status_filter != 'all' else None, q=search or None) }}"
-    >Previous</a>
-    {% endif %}
-    <span class="muted">Page {{ page }} of {{ total_pages }}</span>
-    {% if page < total_pages %}
-    <a
-      class="button ghost"
-      href="{{ url_for('welcome_log', page=page+1, mode=mode_filter if mode_filter != 'all' else None, source=source_filter if source_filter != 'all' else None, status=status_filter if status_filter != 'all' else None, q=search or None) }}"
-    >Next</a>
-    {% endif %}
-  </nav>
-  {% endif %}
 </div>
-{% else %}
-<div class="card history-empty">
-  <p class="muted">No welcome or one-off email sends have been logged yet.</p>
-</div>
-{% endif %}
-
 <script>
   (function () {
-    document.querySelectorAll("[data-datetime]").forEach((el) => {
-      const raw = el.getAttribute("data-datetime");
-      if (!raw) return;
-      let d = new Date(raw);
-      if (Number.isNaN(d.getTime())) {
-        d = new Date(raw + "Z");
-        if (Number.isNaN(d.getTime())) return;
-      }
+    // Filters apply as you type or choose, without a full page reload.
+    const root = document.querySelector("[data-log]");
+    const form = root.querySelector("[data-log-filters]");
+    let timer = null;
+    let request = null;
+
+    async function apply() {
+      clearTimeout(timer);
+      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
+      const url = form.action + (params.size ? "?" + params : "");
+      if (request) request.abort();
+      request = new AbortController();
       try {
-        el.textContent = d.toLocaleString(undefined, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
+        const resp = await fetch(url, { signal: request.signal });
+        if (!resp.ok || resp.redirected) throw new Error("Unable to filter.");
+        const page = new DOMParser().parseFromString(await resp.text(), "text/html");
+        root.querySelectorAll("[data-log-part]").forEach((part) => {
+          part.innerHTML = page.querySelector(`[data-log-part="${part.dataset.logPart}"]`).innerHTML;
         });
-      } catch {
-        // ignore
+        window.localizeTimes(root);
+        history.replaceState(null, "", url);
+      } catch (err) {
+        if (err.name !== "AbortError") window.location.href = url;
       }
+    }
+
+    form.addEventListener("submit", (event) => { event.preventDefault(); apply(); });
+    form.addEventListener("change", (event) => { if (event.target.matches("select")) apply(); });
+    form.addEventListener("input", (event) => {
+      if (!event.target.matches("[type=search]")) return;
+      clearTimeout(timer);
+      timer = setTimeout(apply, 300);
     });
   })();
 </script>

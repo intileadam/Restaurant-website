@@ -1,258 +1,74 @@
 {% extends 'base.html' %} {% block content %}
-<section class="hero hero-utility">
-  <div class="hero-copy">
-    <p class="eyebrow">Workflow</p>
-    <h2>Prepare and send campaigns</h2>
-    <p>
-      Follow the steps below in order. Each section unlocks once a campaign file
-      is selected.
-    </p>
-    <p>
-      Manage your campaign templates: upload, download, or remove HTML files
-      stored on this server.
-    </p>
-    <button
-      type="button"
-      class="button outline hero-upload-button"
-      id="openManageModal"
-    >
-      Manage HTML
-    </button>
-  </div>
-</section>
-
-<div id="campaign-workflow" class="dashboard-grid">
-  <section class="card focus-card preview-panel">
-    <header class="card-header">
-      <div>
-        <p class="eyebrow">Step 1</p>
-        <h2>Select a campaign</h2>
-      </div>
-      <span class="badge">Required</span>
-    </header>
-    <div class="focus-card__form">
-      <label for="campaignSelect" class="field-label">Campaign file</label>
-      <div class="field-control">
-        <select id="campaignSelect">
-          <option value="" selected>Select a campaign...</option>
-          {% for f in campaign_files %}
-          <option value="{{ f }}">{{ f }}</option>
-          {% endfor %}
-        </select>
-        <svg aria-hidden="true" viewBox="0 0 20 20">
-          <path d="M6 8l4 4 4-4" />
-        </svg>
-      </div>
-      <p class="help-text">
-        Selecting a file automatically refreshes the preview and unlocks test
-        and live send actions.
-      </p>
+<div class="campaign">
+  <header class="page-bar">
+    <div class="campaign__title">
+      <a href="{{ url_for('index') }}" class="back-link">&larr; Campaigns</a>
+      <h2>New campaign</h2>
     </div>
-    <div class="focus-card__preview">
-      <div class="preview-header">
-        <h3>Email preview</h3>
-        <div class="preview-header__actions">
-          <button
-            type="button"
-            class="button ghost"
-            id="viewFullPreview"
-            disabled
-            aria-label="Open full preview in dialog"
-          >
-            View full preview
-          </button>
-          <button
-            type="button"
-            class="button ghost"
-            id="reloadPreview"
-            data-requires-selection
-            disabled
-          >
-            Reload preview
-          </button>
-        </div>
-      </div>
-      <div id="previewPlaceholder" class="preview-placeholder">
-        Choose a campaign to render a fully responsive preview.
-      </div>
-      <iframe
-        id="previewFrame"
-        class="preview-frame preview-frame--peek"
-        title="Email preview"
-        hidden
-      ></iframe>
-      <div id="previewError" class="preview-error card muted" hidden></div>
+    <button type="button" class="button ghost page-bar__action" id="openManageModal">Manage files</button>
+  </header>
 
-      <section id="lintSection" class="lint card soft" hidden>
-        <div class="lint-header">
-          <h3>Lint report</h3>
-          <span class="lint-chip">Auto generated</span>
-        </div>
-        <div id="lintContent"></div>
-      </section>
-    </div>
-  </section>
+  <div class="composer">
+    <div class="card composer__setup">
+      <form method="get" action="{{ url_for('confirm') }}" id="confirmForm">
+        <label class="field">
+          <span>Email file</span>
+          <select id="campaignSelect" name="file" required>
+            <option value="">Select a campaign…</option>
+            {% for f in campaign_files %}
+            <option value="{{ f }}" {% if f == request.args.get('file') %}selected{% endif %}>{{ f }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="button" class="link-button composer__upload" data-open-upload>Upload a new file</button>
 
-  <div class="workflow-actions">
-    <section class="card form-card">
-      <header class="card-header">
-        <div>
-          <p class="eyebrow">Step 2</p>
-          <h2>Send a test</h2>
-        </div>
-      </header>
-      <form method="post" action="/send-test" class="form-grid" id="testEmailForm">
+        <section id="lintSection" class="checks" aria-live="polite" hidden>
+          <div id="lintContent"></div>
+        </section>
+
+        <label class="field">
+          <span>Subject</span>
+          <input type="text" id="campaignSubject" name="subject" value="{{ request.args.get('subject', '') }}" placeholder="e.g., Weekend specials" autocomplete="off" required />
+          <small class="muted">Used for both the test and the campaign.</small>
+        </label>
+      </form>
+
+      <form method="post" action="{{ url_for('send_test') }}" id="testEmailForm">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
-        <input type="hidden" name="file" id="testFileInput" data-sync="file" />
-        <label for="test_subject">Subject</label>
-        <input
-          type="text"
-          id="test_subject"
-          name="subject"
-          placeholder="e.g., Weekend Specials"
-          required
-        />
-
-        <label for="test_email">Send test to</label>
-        <input
-          type="email"
-          id="test_email"
-          name="email"
-          placeholder="name@casadelpollo.com"
-          required
-        />
-
-        <button
-          type="submit"
-          class="button primary full-width"
-          data-requires-selection
-          data-requires-clean-lint
-          disabled
-        >
-          Send test email
-        </button>
-        <p class="lint-status" data-lint-status="test" hidden></p>
-        <p
-          id="testEmailStatus"
-          class="lint-status form-status"
-          aria-live="polite"
-          hidden
-        ></p>
-      </form>
-    </section>
-
-    <section class="card form-card">
-      <header class="card-header">
-        <div>
-          <p class="eyebrow">Step 3</p>
-          <h2>Live send</h2>
+        <input type="hidden" name="file" data-sync="file" />
+        <input type="hidden" name="subject" id="testSubject" />
+        <label class="field" for="test_email"><span>Send a test to <span class="muted">(optional)</span></span></label>
+        <div class="composer__test">
+          <input type="email" id="test_email" name="email" placeholder="name@casadelpollo.com" required />
+          <button type="submit" class="button outline" data-requires-selection data-requires-clean-lint disabled>Send test</button>
         </div>
-      </header>
-      <form method="get" action="/confirm" class="form-grid" id="confirmForm">
-        <input type="hidden" name="file" id="sendFileInput" data-sync="file" />
-
-        <label for="subject2">Subject</label>
-        <input
-          type="text"
-          id="subject2"
-          name="subject"
-          placeholder="Subject line for customers"
-          required
-        />
-
-        <button
-          type="submit"
-          class="button accent full-width"
-          data-requires-selection
-          data-requires-clean-lint
-          disabled
-        >
-          Review &amp; confirm
-        </button>
-        <p class="lint-status" data-lint-status="live" hidden></p>
+        <p id="testEmailStatus" class="lint-status form-status" aria-live="polite" hidden></p>
       </form>
-    </section>
-  </div>
 
-</div>
-
-<div class="workflow-modal-backdrop" id="userModal" hidden>
-  <div
-    class="workflow-modal card user-card"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="userModalTitle"
-  >
-    <button
-      type="button"
-      class="workflow-modal__close"
-      data-close-modal
-      aria-label="Close manage admins dialog"
-    >
-      &times;
-    </button>
-    <header class="card-header">
-      <div>
-        <p class="eyebrow">Team access</p>
-        <h2 id="userModalTitle">Manage admins</h2>
-      </div>
-      <span class="badge">Admins only</span>
-    </header>
-    <section class="user-card__current-admins" aria-labelledby="currentAdminsHeading">
-      <h3 id="currentAdminsHeading" class="eyebrow">Current admins</h3>
-      <div class="user-card__table-wrap">
-        <table class="user-card__table" id="operatorsTable">
-          <thead>
-            <tr>
-              <th scope="col">Email</th>
-              <th scope="col">Role</th>
-              <th scope="col">Status</th>
-              <th scope="col">Last login</th>
-            </tr>
-          </thead>
-          <tbody id="operatorsTableBody">
-            <tr data-operators-loading><td colspan="4">Loading…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-    <p class="user-card__lead">
-      Add a new admin below. New accounts can sign in immediately after being added.
-    </p>
-    <form method="post" action="{{ url_for('add_operator') }}" class="form-grid user-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
-      <label for="operator_email">Email address</label>
-      <input
-        type="email"
-        id="operator_email"
-        name="operator_email"
-        placeholder="name@casadelpollo.com"
-        required
-      />
-
-      <label for="operator_password">Password</label>
-      <input
-        type="password"
-        id="operator_password"
-        name="operator_password"
-        minlength="{{ min_password_length }}"
-        placeholder="Minimum {{ min_password_length }} characters"
-        required
-      />
-
-      <label for="operator_password_confirm">Confirm password</label>
-      <input
-        type="password"
-        id="operator_password_confirm"
-        name="operator_password_confirm"
-        minlength="{{ min_password_length }}"
-        required
-      />
-
-      <button type="submit" class="button primary full-width">
-        Save user
+      <button type="submit" form="confirmForm" class="button accent full-width" data-requires-selection data-requires-clean-lint disabled>
+        Continue to recipients and review
       </button>
-    </form>
+      <p class="lint-status" data-lint-status="live" hidden></p>
+    </div>
+
+    <section class="card data-card composer__preview" aria-label="Email preview">
+      <div class="toolbar">
+        <strong>Preview</strong>
+        <div class="segmented" role="group" aria-label="Preview width">
+          <button type="button" data-preview-width="desktop" aria-pressed="true">Desktop</button>
+          <button type="button" data-preview-width="phone" aria-pressed="false">Phone</button>
+        </div>
+        <div class="toolbar__end">
+          <button type="button" class="quiet-button" id="reloadPreview" data-requires-selection disabled>Reload preview</button>
+          <button type="button" class="quiet-button" id="viewFullPreview" disabled aria-label="Open full preview in dialog">Full screen</button>
+        </div>
+      </div>
+      <div class="composer__stage" id="previewStage">
+        <p id="previewPlaceholder" class="muted">{{ 'Select an email file to see it here.' if campaign_files else 'No email files yet. Upload one to get started.' }}</p>
+        <iframe id="previewFrame" title="Email preview" hidden></iframe>
+        <p id="previewError" class="text-danger" role="alert" hidden></p>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -267,22 +83,18 @@
       type="button"
       class="workflow-modal__close"
       data-close-modal
-      aria-label="Close Manage HTML dialog"
+      aria-label="Close email files dialog"
     >
       &times;
     </button>
     <header class="card-header">
       <div>
-        <h2 id="manageModalTitle">Manage HTML</h2>
+        <h2 id="manageModalTitle">Email files</h2>
       </div>
-      <span class="badge">Optional</span>
     </header>
 
     <section class="manage-section">
-      <h3 class="manage-section__title">Campaigns in storage</h3>
-      <p class="manage-section__lead">
-        Download or remove files stored on this server.
-      </p>
+      <h3 class="manage-section__title">Saved files</h3>
       <div id="manageCampaignList" class="manage-file-list">
         {% if campaign_files %}
         {% for f in campaign_files %}
@@ -313,11 +125,7 @@
     <hr class="manage-divider" />
 
     <section class="manage-section">
-      <h3 class="manage-section__title">Upload new campaign</h3>
-      <p class="manage-section__lead">
-        Upload an HTML file and it will be saved for this workflow. You can then
-        preview, lint, and send it from here.
-      </p>
+      <h3 class="manage-section__title">Upload a new file</h3>
       <div id="manageUploadStatus" class="manage-status manage-status--info" role="status" aria-live="polite" hidden></div>
       <form
         id="manageUploadForm"
@@ -345,7 +153,7 @@
           inputmode="text"
         />
 
-        <button type="submit" class="button secondary full-width">
+        <button type="submit" class="button accent full-width">
           Upload HTML
         </button>
         <p class="upload-card__note">
@@ -389,8 +197,6 @@
   (() => {
     const manageModal = document.getElementById("manageModal");
     const manageTrigger = document.getElementById("openManageModal");
-    const userModal = document.getElementById("userModal");
-    const userTrigger = document.querySelector("[data-open-user-modal]");
     const select = document.getElementById("campaignSelect");
     const previewFrame = document.getElementById("previewFrame");
     const previewPlaceholder = document.getElementById("previewPlaceholder");
@@ -456,7 +262,7 @@
     };
 
     setupModal(manageModal, manageTrigger, "#campaign_file");
-    setupModal(userModal, userTrigger, "#operator_email");
+    document.querySelector("[data-open-upload]").addEventListener("click", () => manageTrigger.click());
 
     const manageCampaignList = document.getElementById("manageCampaignList");
     const manageUploadForm = document.getElementById("manageUploadForm");
@@ -542,7 +348,7 @@
         }
         const currentValue = select.value;
         select.innerHTML =
-          '<option value="" selected>Select a campaign...</option>' +
+          '<option value="" selected>Select a campaign…</option>' +
           files.map((f) => '<option value="' + escapeAttr(f) + '">' + escapeHtml(f) + "</option>").join("");
         if (currentValue && files.indexOf(currentValue) === -1) {
           select.value = "";
@@ -587,9 +393,14 @@
           });
           const data = await resp.json().catch(() => ({}));
           if (resp.ok && data.ok) {
-            showManageStatus("Uploaded " + (data.filename || "file") + ".", "success");
             manageUploadForm.reset();
-            refreshCampaignList();
+            await refreshCampaignList();
+            if (data.filename) {
+              // Go straight to the new file's preview.
+              select.value = data.filename;
+              select.dispatchEvent(new Event("change"));
+            }
+            manageModal.querySelector("[data-close-modal]").click();
           } else {
             showManageStatus(data.error || "Upload failed.", "error");
           }
@@ -600,55 +411,6 @@
     }
 
     bindRemoveHandlers();
-
-    function formatLastLoginLocal() {
-      document.querySelectorAll("#operatorsTableBody [data-last-login]").forEach((el) => {
-        const iso = el.getAttribute("datetime");
-        if (!iso) return;
-        const d = new Date(iso);
-        if (isNaN(d.getTime())) return;
-        el.textContent = d.toLocaleString(undefined, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        });
-      });
-    }
-
-    async function loadOperators() {
-      const tbody = document.getElementById("operatorsTableBody");
-      if (!tbody) return;
-      tbody.innerHTML = "<tr data-operators-loading><td colspan=\"4\">Loading…</td></tr>";
-      try {
-        const resp = await fetch("/api/operators", { headers: { Accept: "application/json" } });
-        const data = await resp.json();
-        if (!resp.ok) {
-          tbody.innerHTML = "<tr><td colspan=\"4\">Unable to load admins.</td></tr>";
-          return;
-        }
-        const operators = data.operators || [];
-        if (operators.length === 0) {
-          tbody.innerHTML = "<tr><td colspan=\"4\">No admins yet.</td></tr>";
-          return;
-        }
-        tbody.innerHTML = operators
-          .map(
-            (op) =>
-              `<tr>
-                <td>${escapeHtml(op.username)}</td>
-                <td>${escapeHtml(op.role || "admin")}</td>
-                <td>${op.is_active ? "<span class=\"status-active\">Active</span>" : "Inactive"}</td>
-                <td><time data-last-login datetime="${op.last_login_at_iso ? escapeAttr(op.last_login_at_iso) : ""}">${op.last_login_at_iso ? escapeHtml(op.last_login_at_iso) : "—"}</time></td>
-              </tr>`
-          )
-          .join("");
-        formatLastLoginLocal();
-      } catch (err) {
-        tbody.innerHTML = "<tr><td colspan=\"4\">Unable to load admins.</td></tr>";
-      }
-    }
 
     function escapeHtml(s) {
       if (s == null) return "";
@@ -661,12 +423,8 @@
       return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
-    if (userTrigger && userModal) {
-      userTrigger.addEventListener("click", () => loadOperators());
-    }
-
     function setLoading(isLoading) {
-      reloadButton.textContent = isLoading ? "Loading..." : "Reload preview";
+      reloadButton.textContent = isLoading ? "Loading…" : "Reload preview";
       reloadButton.disabled = isLoading || !select.value;
     }
 
@@ -699,19 +457,16 @@
         let text = "";
         let state = "";
         if (!fileSelected) {
-          text = "Select a campaign to enable this action.";
+          text = "";
         } else if (!lintReady) {
-          text = lintStatusMessage || "Waiting for lint results...";
+          text = lintStatusMessage || "Checking the email…";
           state = "info";
         } else if (hasErrors) {
           state = "error";
-          text =
-            el.dataset.lintStatus === "test"
-              ? "Fix lint errors before sending a test email."
-              : "Fix lint errors before proceeding.";
+          text = "Fix the errors above before sending a test or continuing.";
         } else if (hasWarnings) {
           state = "warning";
-          text = "Warnings detected. You may proceed but review carefully.";
+          text = "Review the warnings above before continuing.";
         }
 
         if (text) {
@@ -781,7 +536,7 @@
         return;
       }
       const keys = [
-        { key: "errors", label: "Errors" },
+        { key: "errors", label: "Errors to fix" },
         { key: "warnings", label: "Warnings" },
         { key: "notes", label: "Notes" },
       ];
@@ -794,6 +549,7 @@
         hasContent = true;
         const heading = document.createElement("h4");
         heading.textContent = label;
+        heading.className = `checks__title checks__title--${key}`;
         lintContent.appendChild(heading);
         const list = document.createElement("ul");
         items.forEach((item) => {
@@ -805,7 +561,8 @@
       });
       if (!hasContent) {
         const p = document.createElement("p");
-        p.textContent = "No lint issues found.";
+        p.className = "checks__title checks__title--ok";
+        p.textContent = "✓ No problems found";
         lintContent.appendChild(p);
       }
       lintSection.hidden = false;
@@ -873,7 +630,7 @@
       if (file) {
         updateLintStatus({
           report: null,
-          message: "Waiting for lint results...",
+          message: "Checking the email…",
         });
         loadPreview();
       } else {
@@ -915,9 +672,12 @@
       const submitButton = testForm.querySelector("button[type='submit']");
       testForm.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (!testForm.reportValidity()) {
+        // The test uses the same subject the campaign will.
+        const subject = document.getElementById("campaignSubject");
+        if (!subject.reportValidity() || !testForm.reportValidity()) {
           return;
         }
+        document.getElementById("testSubject").value = subject.value;
         const previousDisabled = submitButton ? submitButton.disabled : false;
         if (submitButton) {
           submitButton.disabled = true;
@@ -965,6 +725,10 @@
 
     updateLintStatus({ report: null, message: "" });
 
+    // Coming back from the review step, the browser restores the chosen file: load it again.
+    window.addEventListener("pageshow", () => {
+      if (select.value && !storedPreviewHtml) select.dispatchEvent(new Event("change"));
+    });
   })();
 </script>
 

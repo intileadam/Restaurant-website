@@ -291,6 +291,23 @@
         el.title = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
       });
       window.localizeTimes(document);
+      // Desktop / Phone buttons above an email preview.
+      document.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-preview-width]");
+        if (!btn) return;
+        btn.parentElement.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        btn.closest(".composer__preview").querySelector(".composer__stage").classList.toggle("is-phone", btn.dataset.previewWidth === "phone");
+      });
+      // <details class="menu"> closes on an outside click, on Escape, or once an item is chosen.
+      const closeMenus = (except) => document.querySelectorAll("details.menu[open]").forEach((menu) => {
+        if (menu !== except) menu.open = false;
+      });
+      document.addEventListener("click", (event) => {
+        closeMenus(event.target.closest(".menu__items") ? null : event.target.closest("details.menu"));
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenus();
+      });
       document.addEventListener("click", (event) => {
         if (event.target.matches(".flash-dismiss")) {
           event.target.closest(".flash").remove();

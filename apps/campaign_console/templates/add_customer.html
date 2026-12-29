@@ -2,44 +2,80 @@
 {% block app_main_class %} app-main--wide{% endblock %}
 {% block content %}
 {% set csv_template_href = url_for('static', filename='customers_import_template.csv') %}
-<section class="card customer-manager" data-customers-page data-welcome-template="{{ welcome_email_template|e }}">
-  <header class="customer-manager__header">
-    <div>
-      <p class="eyebrow">Subscribers</p>
-      <h2>Customer Directory</h2>
-      <p class="muted">Click a row to preview details. Use the Edit button to update subscribers instantly.</p>
+<div class="campaigns" data-customers-page data-welcome-template="{{ welcome_email_template|e }}">
+  <header class="page-bar">
+    <h2>Customers</h2>
+    <div class="segmented" role="group" aria-label="Subscription status" data-customers-subscription-filter>
+      <button type="button" data-value="" aria-pressed="true">All</button>
+      <button type="button" data-value="1" aria-pressed="false">Subscribed</button>
+      <button type="button" data-value="0" aria-pressed="false">Unsubscribed</button>
     </div>
-    <div class="customer-manager__header-actions customer-manager__actions">
-      <a href="{{ url_for('tags_page') }}" class="btn ghost">Manage tags</a>
-      <button type="button" class="btn ghost" data-manage-templates>Manage email templates</button>
-      <a href="{{ csv_template_href }}" class="btn ghost" download>CSV template</a>
-      <button type="button" class="btn ghost" data-export-customers>Export CSV</button>
-      <button type="button" class="btn ghost" data-import-csv>Import CSV</button>
-      <button type="button" class="btn primary" data-add-customer>
-        <span>+ Add customer</span>
-      </button>
+    <div class="page-bar__action page-bar__group">
+      <details class="menu">
+        <summary class="button ghost">Tools</summary>
+        <div class="menu__items">
+          <button type="button" data-import-csv>Import CSV</button>
+          <button type="button" data-export-customers>Export CSV</button>
+          <a href="{{ csv_template_href }}" download>Download CSV template</a>
+          <hr />
+          <a href="{{ url_for('tags_page') }}">Manage tags</a>
+          <button type="button" data-manage-templates>Manage email templates</button>
+        </div>
+      </details>
+      <button type="button" class="button accent" data-add-customer>Add customer</button>
     </div>
   </header>
 
-  <div class="customer-table-container">
+  <div class="card data-card customer-table-container">
     <div class="table-status" data-customers-loading>Loading customers…</div>
     <div class="table-status error" data-customers-error hidden>
-      <div>
-        <strong>Something went wrong.</strong>
-        <p data-customers-error-message>Unable to load customers.</p>
-      </div>
-      <button type="button" class="btn ghost" data-reload-customers>Try again</button>
+      <span data-customers-error-message>Unable to load customers.</span>
+      <button type="button" class="button ghost button--sm" data-reload-customers>Try again</button>
     </div>
-    <div class="customer-table-shell" data-customers-shell hidden>
-      <div class="customer-table-toolbar">
-        <button type="button" class="btn icon-btn-refresh" data-refresh-table aria-label="Refresh table">
-          <svg class="icon-refresh" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/>
-            <path d="M21 3v5h-5"/>
-          </svg>
-        </button>
-        <label class="page-size-control">
-          <span>Rows per page</span>
+    <div data-customers-shell hidden>
+      <div class="toolbar">
+        <input type="search" class="toolbar__search" placeholder="Search name, email, company, phone or comments" aria-label="Search customers" data-customers-search />
+        <select aria-label="Filter by tag" data-customers-tag-filter>
+          <option value="">All tags</option>
+        </select>
+        <select aria-label="Sort by" data-customers-sort>
+          <option value="">Newest first</option>
+          <option value="open_rate_desc">Highest open rate</option>
+          <option value="open_rate_asc">Lowest open rate</option>
+          <option value="last_opened">Opened most recently</option>
+        </select>
+        <button type="button" class="quiet-button toolbar__end" data-refresh-table>Refresh</button>
+      </div>
+      <div class="bulk-action-bar" data-bulk-action-bar hidden>
+        <strong data-bulk-count aria-live="polite"></strong>
+        <button type="button" class="button ghost button--sm" data-bulk-add-tags>Add tags</button>
+        <button type="button" class="button ghost button--sm" data-bulk-remove-tags>Remove tags</button>
+        <button type="button" class="button ghost button--sm" data-bulk-subscribe>Subscribe</button>
+        <button type="button" class="button ghost button--sm" data-bulk-unsubscribe>Unsubscribe</button>
+        <button type="button" class="button ghost button--sm" data-bulk-comment>Update comment</button>
+        <button type="button" class="quiet-button toolbar__end" data-bulk-clear>Clear selection</button>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table data-table--stack customer-table">
+          <thead>
+            <tr>
+              <th scope="col" class="td-select"><input type="checkbox" data-bulk-select-all aria-label="Select all on this page" /></th>
+              <th scope="col">Customer</th>
+              <th scope="col">Contact</th>
+              <th scope="col">Tags</th>
+              <th scope="col">Status</th>
+              <th scope="col" title="Estimated from campaigns with open tracking">Opened</th>
+              <th scope="col">Comments</th>
+            </tr>
+          </thead>
+          <tbody data-customers-body></tbody>
+        </table>
+        <p class="muted people-empty" data-customers-empty hidden>No customers yet.</p>
+      </div>
+      <footer class="table-footer" data-pagination hidden>
+        <span class="muted" data-pagination-info></span>
+        <label class="table-footer__size">
+          <span class="muted">Rows</span>
           <select data-customers-page-size>
             <option value="10">10</option>
             <option value="25" selected>25</option>
@@ -47,77 +83,14 @@
             <option value="100">100</option>
           </select>
         </label>
-        <label class="customer-search-field">
-          <span>Search</span>
-          <input
-            type="search"
-            placeholder="Search by name, email, company, phone, or comments"
-            data-customers-search
-          />
-        </label>
-        <label class="customer-subscription-filter">
-          <span>Subscription status</span>
-          <select data-customers-subscription-filter>
-            <option value="">All customers</option>
-            <option value="1">Subscribed</option>
-            <option value="0">Unsubscribed</option>
-          </select>
-        </label>
-        <label class="customer-subscription-filter">
-          <span>Sort by</span>
-          <select data-customers-sort>
-            <option value="">Newest</option>
-            <option value="open_rate_desc">Highest open rate</option>
-            <option value="open_rate_asc">Lowest open rate</option>
-            <option value="last_opened">Opened most recently</option>
-          </select>
-        </label>
-        <label class="customer-tag-filter">
-          <span>Filter by tag</span>
-          <select data-customers-tag-filter>
-            <option value="">All customers</option>
-          </select>
-        </label>
-      </div>
-      <div class="bulk-action-bar" data-bulk-action-bar hidden>
-        <span class="bulk-action-bar__count" data-bulk-count></span>
-        <button type="button" class="btn ghost btn--sm" data-bulk-clear>Clear selection</button>
-        <div class="bulk-action-bar__actions">
-          <button type="button" class="btn ghost btn--sm" data-bulk-add-tags>Add tags</button>
-          <button type="button" class="btn ghost btn--sm" data-bulk-remove-tags>Remove tags</button>
-          <button type="button" class="btn ghost btn--sm" data-bulk-subscribe>Subscribe</button>
-          <button type="button" class="btn ghost btn--sm" data-bulk-unsubscribe>Unsubscribe</button>
-          <button type="button" class="btn ghost btn--sm" data-bulk-comment>Update comment</button>
+        <div class="pager">
+          <button type="button" class="button ghost button--sm" data-pagination-prev>Previous</button>
+          <button type="button" class="button ghost button--sm" data-pagination-next>Next</button>
         </div>
-      </div>
-      <div class="table-scroll">
-        <table class="customer-table">
-          <thead>
-            <tr>
-              <th>Email</th>
-              <th>First name</th>
-              <th>Last name</th>
-              <th>Company</th>
-              <th>Phone</th>
-              <th>Tags</th>
-              <th>Status</th>
-              <th title="Estimated from campaigns with open tracking">Est. opens</th>
-              <th>Comments</th>
-              <th class="th-select"><input type="checkbox" data-bulk-select-all aria-label="Select all on this page" /></th>
-            </tr>
-          </thead>
-          <tbody data-customers-body></tbody>
-        </table>
-        <div class="table-empty" data-customers-empty hidden>No customers yet.</div>
-      </div>
-      <div class="pagination-controls" data-pagination hidden>
-        <button type="button" class="pager-button" data-pagination-prev>Prev</button>
-        <div class="pagination-info" data-pagination-info></div>
-        <button type="button" class="pager-button" data-pagination-next>Next</button>
-      </div>
+      </footer>
     </div>
   </div>
-</section>
+</div>
 
 <div class="customer-modal-backdrop" data-customer-modal hidden>
   <div class="customer-modal" role="dialog" aria-modal="true" aria-labelledby="customerModalTitle">
@@ -139,10 +112,10 @@
           <p class="muted import-instructions form-csv-hint" data-csv-template-hint hidden>
             Prefer bulk entry?
             <a href="{{ csv_template_href }}" download>Download CSV template</a>,
-            then use <strong>Import CSV</strong> in the header.
+            then use <strong>Import CSV</strong> under Tools.
           </p>
           <div class="form-grid">
-            <label>
+            <label class="field--wide">
               <span>Email <span class="required">*</span></span>
               <input type="email" name="email" data-field-email required />
             </label>
@@ -162,11 +135,7 @@
               <span>Phone</span>
               <input type="text" name="phone" data-field-phone />
             </label>
-            <label class="textarea-field">
-              <span>Comments</span>
-              <textarea name="comments" rows="3" data-field-comments></textarea>
-            </label>
-            <label class="checkbox-field">
+            <label class="checkbox-field switch field--wide">
               <input type="checkbox" name="is_subscribed" data-field-subscribed checked />
               <span>Subscribed</span>
             </label>
@@ -175,10 +144,14 @@
               <span class="form-label">Tags</span>
               <div class="tag-chips" data-tag-chips></div>
               <div class="tag-input-row tag-input-wrap" data-tag-input-wrap>
-                <input type="text" data-tag-input placeholder="Add or create tag" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tag-dropdown" aria-activedescendant="" />
+                <input type="text" data-tag-input placeholder="Add or create a tag" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tag-dropdown" aria-activedescendant="" />
                 <div class="tag-dropdown" id="tag-dropdown" data-tag-dropdown role="listbox" hidden></div>
               </div>
             </div>
+            <label class="textarea-field field--wide">
+              <span>Comments</span>
+              <textarea name="comments" rows="3" data-field-comments></textarea>
+            </label>
           </div>
           <section class="customer-opens" data-customer-opens hidden>
             <span class="form-label">Campaign opens (estimated)</span>
@@ -186,7 +159,7 @@
             <ul data-customer-opens-list></ul>
           </section>
           <div class="form-actions">
-            <button type="button" class="btn danger" data-modal-delete hidden>Delete customer</button>
+            <button type="button" class="btn danger" data-modal-delete hidden>Delete</button>
             <div class="form-actions__group">
               <button type="button" class="btn ghost" data-modal-cancel>Cancel</button>
               <button type="button" class="btn ghost" data-modal-send-email hidden disabled>Send email</button>
@@ -198,7 +171,6 @@
       <div class="individual-email-view" data-email-view hidden>
         <header class="individual-email-panel__header">
           <div>
-            <p class="eyebrow">Individual email</p>
             <h3 data-email-recipient>Select recipient</h3>
             <p class="muted" data-email-recipient-note></p>
           </div>
@@ -292,7 +264,6 @@
   <div class="customer-modal import-modal card" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
     <header class="customer-modal__header">
       <div>
-        <p class="eyebrow">Bulk import</p>
         <h3 id="importModalTitle">Import customers from CSV</h3>
       </div>
       <button type="button" class="icon-button" aria-label="Close" data-import-close>&times;</button>
@@ -341,8 +312,7 @@
   <div class="customer-modal manage-templates-modal card" role="dialog" aria-modal="true" aria-labelledby="manageTemplatesTitle">
     <header class="customer-modal__header">
       <div>
-        <p class="eyebrow">Individual emails</p>
-        <h3 id="manageTemplatesTitle">Manage templates</h3>
+        <h3 id="manageTemplatesTitle">Email templates</h3>
       </div>
       <button type="button" class="icon-button" aria-label="Close" data-manage-templates-close>&times;</button>
     </header>
@@ -536,7 +506,7 @@
           elements.tagFilterSelect.innerHTML = "";
           const allOpt = document.createElement("option");
           allOpt.value = "";
-          allOpt.textContent = "All customers";
+          allOpt.textContent = "All tags";
           elements.tagFilterSelect.appendChild(allOpt);
           state.allTags.forEach((t) => {
             const opt = document.createElement("option");
@@ -595,7 +565,8 @@
 
     function setLoading(isLoading) {
       if (elements.loading) {
-        elements.loading.hidden = !isLoading;
+        // Only the first load needs a message; later ones just dim the table.
+        elements.loading.hidden = !isLoading || !elements.shell.hidden;
       }
       if (elements.container) {
         elements.container.classList.toggle("is-loading", isLoading);
@@ -610,7 +581,7 @@
     }
 
     function hideError() {
-      if (!elements.error || !elements.shell) return;
+      if (!elements.error || !elements.shell || elements.error.hidden) return;
       elements.error.hidden = true;
       elements.shell.hidden = false;
     }
@@ -652,7 +623,8 @@
     function formatOpenDate(iso) {
       const when = iso ? new Date(iso) : null;
       if (!when || Number.isNaN(when.getTime())) return "";
-      return when.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+      const sameYear = when.getFullYear() === new Date().getFullYear();
+      return when.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
     }
 
     function describeOpens(opens) {
@@ -684,7 +656,7 @@
           result.className = "muted";
           result.textContent = c.first_opened
             ? `Opened ${formatOpenDate(c.first_opened)}`
-            : c.automatic ? "Loaded automatically" : "Not opened";
+            : c.automatic ? "Unclear (loaded by mail app)" : "Not opened";
           item.append(name, result);
           list.appendChild(item);
         });
@@ -698,82 +670,80 @@
       elements.tableBody.innerHTML = "";
       if (!state.customers.length) {
         elements.empty.hidden = false;
-        elements.empty.textContent = state.search ? "No matching customers." : defaultEmptyMessage;
+        elements.empty.textContent = state.search || state.filterTagId || state.filterSubscribed ? "No matching customers." : defaultEmptyMessage;
         return;
       }
       elements.empty.hidden = true;
       elements.empty.textContent = defaultEmptyMessage;
 
       const fragment = document.createDocumentFragment();
+      const make = (tag, className, text) => {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text) el.textContent = text;
+        return el;
+      };
       state.customers.forEach((customer) => {
         const row = document.createElement("tr");
         row.dataset.id = customer.id;
-
-        function addCell(text) {
-          const td = document.createElement("td");
-          td.textContent = text || "";
+        row.classList.toggle("is-selected", state.selectedCustomerIds.has(customer.id));
+        const addCell = (label, text) => {
+          const td = make("td", text ? "" : "is-empty", text || "—");
+          td.dataset.label = label;
           row.appendChild(td);
-        }
+          return td;
+        };
 
-        addCell(customer.email);
-        addCell(customer.firstname || "—");
-        addCell(customer.lastname || "—");
-        addCell(customer.company || "—");
-        addCell(customer.phone || "—");
-
-        const tagsTd = document.createElement("td");
-        const tagNames = Array.isArray(customer.tags) ? customer.tags.map((t) => (t && t.name) || t).filter(Boolean) : [];
-        tagsTd.textContent = tagNames.length ? tagNames.join(", ") : "—";
-        tagsTd.className = "customer-table-tags";
-        row.appendChild(tagsTd);
-
-        const statusTd = document.createElement("td");
-        const pill = document.createElement("span");
-        pill.className = customer.is_subscribed ? "status-pill success" : "status-pill muted";
-        pill.textContent = customer.is_subscribed ? "Subscribed" : "Unsubscribed";
-        statusTd.appendChild(pill);
-        const unsubText = describeUnsubscribe(customer);
-        if (unsubText) {
-          const note = document.createElement("small");
-          note.className = "unsubscribe-note";
-          note.textContent = unsubText;
-          statusTd.appendChild(note);
-        }
-        row.appendChild(statusTd);
-
-        const opensTd = document.createElement("td");
-        opensTd.textContent = describeOpens(customer.opens) || "—";
-        const openNotes = [];
-        if (customer.opens && customer.opens.last_opened) {
-          openNotes.push(`Last ${formatOpenDate(customer.opens.last_opened)}`);
-        }
-        if (customer.opens && customer.opens.automatic) {
-          openNotes.push(`${customer.opens.automatic} automatic`);
-        }
-        if (openNotes.length) {
-          const note = document.createElement("small");
-          note.className = "unsubscribe-note";
-          note.textContent = openNotes.join(" · ");
-          opensTd.appendChild(note);
-        }
-        row.appendChild(opensTd);
-
-        const commentsTd = document.createElement("td");
-        const comments = customer.comments || "";
-        commentsTd.textContent = comments ? truncate(comments) : "—";
-        commentsTd.title = comments;
-        row.appendChild(commentsTd);
-
-        const selectTd = document.createElement("td");
-        selectTd.className = "td-select";
-        const check = document.createElement("input");
+        const selectTd = make("td", "td-select");
+        const check = make("input");
         check.type = "checkbox";
         check.checked = state.selectedCustomerIds.has(customer.id);
         check.setAttribute("aria-label", `Select ${customer.email}`);
-        check.dataset.customerId = String(customer.id);
-        check.addEventListener("change", () => toggleCustomerSelection(customer.id));
+        check.addEventListener("change", () => toggleCustomerSelection(customer.id, row));
         selectTd.appendChild(check);
         row.appendChild(selectTd);
+
+        const name = [customer.firstname, customer.lastname].filter(Boolean).join(" ");
+        const mainTd = make("td", "data-table__main");
+        const open = make("button", "name-button", name || customer.email || "No email");
+        open.type = "button";
+        mainTd.appendChild(open);
+        if (name) mainTd.appendChild(make("small", "", customer.email));
+        row.appendChild(mainTd);
+
+        const contactTd = addCell("Contact", customer.phone || customer.company);
+        if (customer.phone && customer.company) contactTd.appendChild(make("small", "", customer.company));
+
+        const tagNames = Array.isArray(customer.tags) ? customer.tags.map((t) => (t && t.name) || t).filter(Boolean) : [];
+        const tagsTd = addCell("Tags", tagNames.length ? " " : "");
+        if (tagNames.length) tagsTd.replaceChildren(...tagNames.map((t) => make("span", "tag-chip", t)));
+
+        const statusTd = addCell("Status", " ");
+        statusTd.replaceChildren(make("span", customer.is_subscribed ? "text-success" : "muted", customer.is_subscribed ? "Subscribed" : "Unsubscribed"));
+        const unsubText = describeUnsubscribe(customer);
+        if (unsubText) statusTd.appendChild(make("small", "", unsubText));
+
+        const opens = customer.opens && customer.opens.sent ? customer.opens : null;
+        const opensTd = addCell("Opened", opens ? " " : "");
+        if (opens) {
+          const percent = Math.round((100 * opens.opened) / opens.sent);
+          const rate = make("span", "rate");
+          const bar = make("span", "rate__bar");
+          const fill = make("span");
+          fill.style.width = `${percent}%`;
+          bar.appendChild(fill);
+          bar.setAttribute("aria-hidden", "true");
+          rate.append(make("span", "rate__value", `${percent}%`), bar);
+          const notes = [`${opens.opened} of ${opens.sent}`];
+          if (opens.last_opened) notes.push(`last ${formatOpenDate(opens.last_opened)}`);
+          if (opens.automatic) notes.push(`${opens.automatic} unclear`);
+          opensTd.replaceChildren(rate, make("small", "", notes.join(" · ")));
+        }
+
+        const comments = customer.comments || "";
+        const commentsTd = addCell("Comments", comments && truncate(comments));
+        commentsTd.title = comments;
+        commentsTd.classList.add("customer-table__comments");
 
         fragment.appendChild(row);
       });
@@ -782,12 +752,12 @@
       updateBulkBar();
     }
 
-    function toggleCustomerSelection(id) {
+    function toggleCustomerSelection(id, row) {
       const s = state.selectedCustomerIds;
       if (s.has(id)) s.delete(id);
       else s.add(id);
+      row.classList.toggle("is-selected", s.has(id));
       updateBulkBar();
-      renderCustomers();
     }
 
     function selectAllOnPage(checked) {
@@ -810,8 +780,9 @@
       }
       if (elements.bulkSelectAll) {
         const total = state.customers.length;
-        elements.bulkSelectAll.checked = total > 0 && n === total;
-        elements.bulkSelectAll.indeterminate = n > 0 && n < total;
+        const onPage = state.customers.filter((c) => state.selectedCustomerIds.has(c.id)).length;
+        elements.bulkSelectAll.checked = total > 0 && onPage === total;
+        elements.bulkSelectAll.indeterminate = onPage > 0 && onPage < total;
       }
     }
 
@@ -956,14 +927,13 @@
       if (!elements.pagination) return;
       const total = state.totalCount || 0;
       const totalPages = Math.max(1, state.totalPages || 1);
-      const shouldShow = total > state.perPage;
-      elements.pagination.hidden = !shouldShow;
+      elements.pagination.hidden = total === 0;
 
       if (elements.paginationInfo) {
-        elements.paginationInfo.textContent = shouldShow
-          ? `Page ${state.page} of ${totalPages} · ${total} total`
-          : "";
+        const first = (state.page - 1) * state.perPage + 1;
+        elements.paginationInfo.textContent = `${first}–${first + state.customers.length - 1} of ${total}`;
       }
+      if (elements.prevBtn) elements.prevBtn.parentElement.hidden = totalPages <= 1;
 
       if (elements.prevBtn) {
         elements.prevBtn.disabled = state.page <= 1;
@@ -983,6 +953,7 @@
 
     async function loadCustomers(options = {}) {
       const { allowRetry = false, retryCount = 0 } = options;
+      const request = (state.request = (state.request || 0) + 1);
       setLoading(true);
       hideError();
       try {
@@ -1008,6 +979,7 @@
           throw new Error("Server returned an error.");
         }
         const data = await response.json();
+        if (request !== state.request) return; // A newer search or filter replaced this one.
         state.customers = Array.isArray(data.customers) ? data.customers : [];
 
         const pagination = data.pagination || {};
@@ -1043,6 +1015,7 @@
         renderPagination();
         if (!state.allTags.length) loadTags();
       } catch (error) {
+        if (request !== state.request) return;
         console.error("loadCustomers failed:", error);
         const nextRetry = retryCount + 1;
         if (allowRetry && nextRetry <= MAX_AUTO_RETRIES) {
@@ -1055,9 +1028,9 @@
         }
         showError("Unable to load customers. Please try again.");
       } finally {
-        setLoading(false);
-        if (elements.loading) {
-          elements.loading.textContent = "Loading customers…";
+        if (request === state.request) {
+          setLoading(false);
+          if (elements.loading) elements.loading.textContent = "Loading customers…";
         }
       }
     }
@@ -2097,8 +2070,13 @@
       });
     }
     if (elements.subscriptionFilterSelect) {
-      elements.subscriptionFilterSelect.addEventListener("change", (event) => {
-        state.filterSubscribed = (event.target.value || "").trim();
+      elements.subscriptionFilterSelect.addEventListener("click", (event) => {
+        const choice = event.target.closest("[data-value]");
+        if (!choice) return;
+        elements.subscriptionFilterSelect.querySelectorAll("[data-value]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn === choice));
+        });
+        state.filterSubscribed = choice.dataset.value;
         state.page = 1;
         loadCustomers();
       });
@@ -2288,6 +2266,12 @@
       if (elements.modal && !elements.modal.hidden) {
         closeModal();
       }
+      if (elements.bulkModal && !elements.bulkModal.hidden) {
+        closeBulkModal();
+      }
+      // Customer ids mean different people in each database, so never carry a selection over.
+      state.selectedCustomerIds.clear();
+      updateBulkBar();
       state.page = 1;
       if (elements.loading) {
         const modeLabel = event?.detail?.mode === "test" ? "test" : "production";

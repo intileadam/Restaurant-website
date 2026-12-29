@@ -1,766 +1,277 @@
 {% extends 'base.html' %} {% block content %}
-{% set resolved_recipient_count = recipient_count if recipient_count is not none else (recipients|length if recipients else 0) %}
-<div class="confirm-page" data-confirm-page>
-  <section class="hero hero-utility confirm-hero">
-    <div class="hero-copy">
-      <p class="eyebrow">Live send</p>
-      <h2>Confirm campaign</h2>
-      <p>Review the content, pacing, and recipients before launching the send.</p>
+{% macro time_options(selected) %}
+<option value="">Any time</option>
+{% for h in range(24) %}{% for m in [0, 15, 30, 45] %}
+{% set val = '%02d:%02d'|format(h, m) %}
+<option value="{{ val }}" {% if selected == val %}selected{% endif %}>{{ '%d:%02d %s'|format(h % 12 or 12, m, 'AM' if h < 12 else 'PM') }}</option>
+{% endfor %}{% endfor %}
+{% endmacro %}
+{% set is_test = current_db_mode == 'test' %}
+<div class="campaign" data-review data-mode="{{ current_db_mode }}">
+  <header class="page-bar">
+    <div class="campaign__title">
+      <a href="{{ url_for('queue_campaign', file=file, subject=subject) }}" class="back-link">&larr; Edit campaign</a>
+      <h2>Review and send {% if is_test %}<span class="badge badge--test">Test</span>{% endif %}</h2>
+      <p class="muted campaign__meta"><span>Subject: {{ subject or '(none)' }}</span><span>{{ file }}</span></p>
     </div>
-    <div class="confirm-meta">
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Campaign</p>
-        <p class="confirm-meta__value">{{ file }}</p>
-      </div>
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Subject</p>
-        <p class="confirm-meta__value">{{ subject }}</p>
-      </div>
-      <div class="confirm-meta__item">
-        <p class="eyebrow">Recipients</p>
-        <p class="confirm-meta__value">{{ resolved_recipient_count }}</p>
-      </div>
-    </div>
-  </section>
+  </header>
 
-  <div class="confirm-grid">
-    <section class="card preview-panel confirm-preview">
-      <header class="card-header">
-        <div>
-          <p class="eyebrow">Campaign preview</p>
-          <h3>{{ file }}</h3>
+  <div class="composer">
+    <form class="card composer__setup review-form" id="confirm-send-form" method="post" action="{{ url_for('queue_campaign_post') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      <input type="hidden" name="file" value="{{ file }}" />
+      <input type="hidden" name="subject" value="{{ subject or '' }}" />
+      <input type="hidden" name="reviewed_mode" value="{{ current_db_mode }}" />
+
+      <fieldset class="review-section">
+        <legend>Send to</legend>
+        <div class="choice">
+          <label><input type="radio" name="send_to" value="all" checked /><span>All {{ 'test ' if is_test }}subscribers</span></label>
+          <label><input type="radio" name="send_to" value="tags" {% if not all_tags %}disabled{% endif %} /><span>Only certain tags</span></label>
         </div>
+        <div class="tag-picker" data-tag-picker hidden>
+          {% for tag in all_tags %}
+          <label class="tag-option"><input type="checkbox" name="tag_names" value="{{ tag.name }}" /><span>{{ tag.name }}</span></label>
+          {% endfor %}
+        </div>
+        <p class="muted review-note" data-recipient-note aria-live="polite">Loading recipients…</p>
+      </fieldset>
+
+      <label class="field">
+        <span>Campaign name <span class="muted">(optional)</span></span>
+        <input type="text" name="campaign_name" maxlength="255" placeholder="e.g., November lunch specials" autocomplete="off" />
+        <small class="muted">Only you see this. It’s the name in your campaign list.</small>
+      </label>
+
+      <fieldset class="review-section">
+        <legend>Pace</legend>
+        <div class="pace">
+          <label class="field"><span>Emails per batch</span><input type="number" name="batch_size" min="1" max="2000" value="{{ batch_size }}" required /></label>
+          <label class="field"><span>Seconds between emails</span><input type="number" name="delay_seconds" min="0" value="{{ delay_seconds }}" required /></label>
+          <label class="field"><span>Minutes between batches</span><input type="number" name="cooldown_minutes" min="0" value="{{ cooldown_minutes }}" required /></label>
+        </div>
+        <div class="pace pace--hours">
+          <label class="field"><span>Send only from</span><select name="restrict_start">{{ time_options(restrict_start) }}</select></label>
+          <label class="field"><span>Until (Pacific)</span><select name="restrict_end">{{ time_options(restrict_end) }}</select></label>
+        </div>
+        <p class="muted review-note" data-estimate aria-live="polite"></p>
+      </fieldset>
+
+      {% if lint_report.errors or lint_report.warnings or lint_report.notes %}
+      <details class="checks" {% if lint_has_errors %}open{% endif %}>
+        <summary class="checks__title {{ 'checks__title--errors' if lint_has_errors else 'checks__title--warnings' if lint_has_warnings else '' }}">
+          {% if lint_has_errors %}Errors to fix before sending{% elif lint_has_warnings %}{{ lint_report.warnings|length }} warning{{ '' if lint_report.warnings|length == 1 else 's' }} to review{% else %}Notes about this email{% endif %}
+        </summary>
+        <ul>
+          {% for item in (lint_report.errors or []) + (lint_report.warnings or []) + (lint_report.notes or []) %}
+          <li>{{ item }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+
+      <p class="muted review-note">Sending runs in the background, so you can close this page. You can pause or cancel it from the campaign page.</p>
+      <div class="review-send">
+        <button type="submit" class="button accent full-width" data-send {% if lint_has_errors %}data-blocked{% endif %} disabled>Send</button>
+      </div>
+    </form>
+
+    <section class="card data-card composer__preview" aria-label="Preview and recipients">
+      <div class="toolbar">
+        <div class="segmented" role="group" aria-label="Show">
+          <button type="button" data-view="email" aria-pressed="true">Email</button>
+          <button type="button" data-view="people" aria-pressed="false">Recipients <span data-recipient-count></span></button>
+        </div>
+        <div class="toolbar__end toolbar__group" data-for-view="email">
+          <div class="segmented" role="group" aria-label="Preview width">
+            <button type="button" data-preview-width="desktop" aria-pressed="true">Desktop</button>
+            <button type="button" data-preview-width="phone" aria-pressed="false">Phone</button>
+          </div>
+          <button type="button" class="quiet-button" data-open-full {% if not preview_html %}disabled{% endif %}>Full screen</button>
+        </div>
+        <input type="search" class="toolbar__search toolbar__end" placeholder="Find a person or tag" aria-label="Find a recipient" data-for-view="people" data-recipient-search hidden />
+      </div>
+      <div class="composer__stage" data-for-view="email">
         {% if preview_html %}
-        <button
-          type="button"
-          class="button ghost"
-          id="confirmViewFullPreview"
-          aria-label="Open full preview in dialog"
-        >
-          View full preview
-        </button>
+        <iframe title="Email preview" data-preview-frame></iframe>
+        {% else %}
+        <p class="text-danger">{{ preview_error or 'Preview unavailable.' }}</p>
         {% endif %}
-      </header>
-      {% if preview_html %}
-      <iframe id="confirmPreviewFrame" class="preview-frame preview-frame--peek" title="Email preview"></iframe>
-      {% else %}
-      <div class="preview-error card muted">
-        {{ preview_error or "Preview unavailable. Return to the dashboard to reload the preview." }}
       </div>
-      {% endif %}
-    </section>
-
-    <section class="lint-summary card soft confirm-lint-summary">
-      <h3>Lint report</h3>
-      {% if lint_has_errors %}
-      <p class="lint-summary__status lint-summary__status--error">
-        Sending is blocked until the following lint errors are fixed.
-      </p>
-      {% elif lint_has_warnings %}
-      <p class="lint-summary__status lint-summary__status--warning">
-        Warnings were found. Review them below, but you may proceed with the send.
-      </p>
-      {% else %}
-      <p class="lint-summary__status lint-summary__status--ok">No lint issues detected.</p>
-      {% endif %}
-      {% if lint_report.errors %}
-      <h4>Errors</h4>
-      <ul>
-        {% for err in lint_report.errors %}
-        <li>{{ err }}</li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-      {% if lint_report.warnings %}
-      <h4>Warnings</h4>
-      <ul>
-        {% for warning in lint_report.warnings %}
-        <li>{{ warning }}</li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-      {% if lint_report.notes %}
-      <h4>Notes</h4>
-      <ul>
-        {% for note in lint_report.notes %}
-        <li>{{ note }}</li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-    </section>
-
-    {% if recipients %}
-    {% set preview_limit = 5 %}
-    <section class="card confirm-recipients" data-confirm-recipients-section>
-      <header class="card-header">
-        <div>
-          <p class="eyebrow">Recipients</p>
-          <h3>Recipient preview</h3>
-        </div>
-      </header>
-      <div class="recipient-list">
-        <div class="confirm-recipients-choice confirm-recipients-choice--in-section" data-recipients-choice>
-          <label class="radio-label">
-            <input type="radio" name="recipients_scope" value="all" checked data-send-to-all />
-            Send to all subscribed customers (<span data-all-count>{{ recipient_count }}</span>)
-          </label>
-          <label class="radio-label">
-            <input type="radio" name="recipients_scope" value="tags" data-send-to-tags />
-            Send to selected tags only
-          </label>
-          <div class="tag-select-wrap tag-pills-wrap" data-tag-select-wrap hidden>
-            <label class="tag-pills-label">Select tags (click to toggle)</label>
-            <div class="confirm-tag-pills" data-confirm-tag-pills role="listbox" aria-multiselectable="true" aria-label="Select tags">
-              {% for tag in (all_tags or []) %}
-              <button type="button" class="confirm-tag-pill" data-tag-name="{{ tag.name }}" role="option" aria-selected="false">{{ tag.name }}{% if tag.customer_count is defined %} ({{ tag.customer_count }}){% endif %}</button>
-              {% endfor %}
-            </div>
-            <p class="tag-count-info" data-tag-count-info hidden></p>
-          </div>
-        </div>
-        <div class="recipient-list__header">
-          <p class="muted recipient-list__count" data-recipient-list-count>{{ recipients|length }} recipient{{ "s" if recipients|length != 1 else "" }} in list</p>
-          {% if recipients|length > preview_limit %}
-          <button
-            id="recipient-toggle"
-            type="button"
-            class="button ghost recipient-list__toggle"
-            aria-expanded="false"
-          >
-            Show all recipients ({{ recipients|length - preview_limit }} more)
-          </button>
-          {% endif %}
-        </div>
-        <div class="recipient-table-scroll">
-          <table id="recipient-table" data-preview-limit="{{ preview_limit }}">
-            <thead>
-              <tr>
-                <th scope="col">#</th>
-                <th scope="col">First name</th>
-                <th scope="col">Last name</th>
-                <th scope="col">Email</th>
-                <th scope="col">Tags</th>
-              </tr>
-            </thead>
-            <tbody data-recipient-tbody>
-              {% for customer in recipients %}
-              <tr>
-                <td>{{ loop.index }}</td>
-                <td>{{ customer["FIRSTNAME"] }}</td>
-                <td>{{ customer["LASTNAME"] }}</td>
-                <td>{{ customer["EMAIL"] }}</td>
-                <td>{{ (customer.get("tags") or [])|map(attribute="name")|join(", ") }}</td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+      <div class="review-people" data-for-view="people" hidden>
+        <table class="data-table data-table--stack">
+          <thead><tr><th scope="col">Person</th><th scope="col">Tags</th></tr></thead>
+          <tbody data-recipient-body></tbody>
+        </table>
+        <p class="muted people-empty" data-recipient-empty hidden></p>
       </div>
     </section>
-    {% else %}
-    <section class="card confirm-recipients">
-      <p>No subscribed customers are available to receive this campaign.</p>
-    </section>
-    {% endif %}
-
-    <section class="card confirm-send">
-      <header class="card-header">
-        <div>
-          <h3>Send to customers</h3>
-        </div>
-      </header>
-      <form id="confirm-send-form" method="post" action="/send">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
-        <input type="hidden" name="file" value="{{ file }}" />
-        <input type="hidden" name="subject" value="{{ subject }}" />
-        <input type="hidden" name="send_to" value="all" data-form-send-to />
-        <div data-form-tag-names-container></div>
-        <label class="confirm-campaign-name">
-          <span>Campaign name <span class="muted">(optional, for your own tracking)</span></span>
-          <input
-            type="text"
-            name="campaign_name"
-            maxlength="255"
-            value="{{ campaign_name or '' }}"
-            placeholder="e.g. November lunch specials"
-            autocomplete="off"
-          />
-          <small class="muted">Shown in campaign history. The file name ({{ file }}) is kept as a reference.</small>
-        </label>
-        <div class="confirm-send-options-row">
-          <div class="confirm-form-grid confirm-form-grid--send-params">
-            <label>
-              <span>Batch size</span>
-              <input type="number" name="batch_size" min="1" value="{{ batch_size }}" />
-            </label>
-            <label>
-              <span>Delay per email (secs)</span>
-              <input type="number" name="delay_seconds" min="0" value="{{ delay_seconds }}" />
-            </label>
-            <label>
-              <span>Cooldown between batches (mins)</span>
-              <input type="number" name="cooldown_minutes" min="0" value="{{ cooldown_minutes }}" />
-            </label>
-          </div>
-        </div>
-
-        {% if estimated_send_time %}
-        <p class="confirm-estimate muted">
-          Estimated total send time:
-          <strong id="estimatedSendTime">{{ estimated_send_time }}</strong>
-          for
-          <span id="estimatedRecipientCount">{{ recipient_count }}</span>
-          recipient{{ "s" if recipient_count != 1 else "" }}.
-          The send runs in the background — you can sign out and return later.
-        </p>
-        {% endif %}
-
-        <div class="confirm-form-grid confirm-form-grid--restrict">
-          <p class="eyebrow confirm-restrict-heading">
-            <span class="confirm-restrict-heading__icon" aria-hidden="true">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </span>
-            Restricted send hours (Pacific time)
-          </p>
-          <label>
-            <span>Start</span>
-            <select name="restrict_start" class="restrict-time-select" data-restrict-start>
-              <option value="">No restriction</option>
-              {% set hours_range = range(24) %}
-              {% set minutes_range = [0, 15, 30, 45] %}
-              {% for h in hours_range %}{% for m in minutes_range %}
-              {% set val = '%02d:%02d'|format(h, m) %}
-              {% set ampm = 'AM' if h < 12 else 'PM' %}
-              {% set display_h = h % 12 if h % 12 != 0 else 12 %}
-              <option value="{{ val }}" {% if restrict_start == val %}selected{% endif %}>{{ '%d:%02d %s'|format(display_h, m, ampm) }}</option>
-              {% endfor %}{% endfor %}
-            </select>
-          </label>
-          <label>
-            <span>End</span>
-            <select name="restrict_end" class="restrict-time-select" data-restrict-end>
-              <option value="">No restriction</option>
-              {% for h in hours_range %}{% for m in minutes_range %}
-              {% set val = '%02d:%02d'|format(h, m) %}
-              {% set ampm = 'AM' if h < 12 else 'PM' %}
-              {% set display_h = h % 12 if h % 12 != 0 else 12 %}
-              <option value="{{ val }}" {% if restrict_end == val %}selected{% endif %}>{{ '%d:%02d %s'|format(display_h, m, ampm) }}</option>
-              {% endfor %}{% endfor %}
-            </select>
-          </label>
-        </div>
-        <p class="help-text">Optional. Leave empty for no restriction. Emails send only within this window (e.g. 10:00 AM – 10:00 PM).</p>
-
-        {% if lint_has_errors %}
-        <p class="lint-blocker">Fix the lint errors above to enable the send button.</p>
-        {% elif lint_has_warnings %}
-        <p class="lint-warning">Warnings were detected, but sending is still allowed.</p>
-        {% endif %}
-
-        <button
-          type="submit"
-          class="button accent full-width"
-          {% if lint_has_errors or sending %}disabled aria-disabled="true"{% endif %}
-        >
-          {% if sending %}Sending...{% else %}Yes, send to customers{% endif %}
-        </button>
-      </form>
-    </section>
-
-    {% if sending %}
-    <section id="sendLogSection" class="card send-log confirm-send-log" data-send-total="{{ resolved_recipient_count }}" data-delay-ms="{{ delay_ms }}" data-eta-utc-iso="{{ eta_utc_iso or '' }}" data-has-restrict="{{ '1' if restrict_start and restrict_end else '0' }}">
-      <h3>Send log</h3>
-      <p class="eyebrow">Campaign: {{ file }}{% if subject %} · Subject: {{ subject }}{% endif %}</p>
-      <div class="send-progress" aria-live="polite">
-        <span>Sent: <strong id="sendMetricSent">0</strong></span>
-        <span>Pending: <strong id="sendMetricPending">{{ resolved_recipient_count }}</strong></span>
-        <span>Failed: <strong id="sendMetricFailed">0</strong></span>
-        <span>Skipped: <strong id="sendMetricSkipped">0</strong></span>
-        <span>Estimated completion: <time id="sendEta" datetime="{{ eta_utc_iso or '' }}">{{ eta_utc_iso or '—' }}</time></span>
-      </div>
-      <pre id="confirmSendLog" tabindex="-1" class="send-log__output"></pre>
-      <p class="muted">Keep this page open to monitor progress.</p>
-    </section>
-    {% endif %}
-  </div>
-  <div class="confirm-footer card soft">
-    <a href="{{ url_for('index') }}" class="button ghost full-width">Return to homepage</a>
   </div>
 </div>
-{% if recipients %}
-<script id="confirm-recipients-initial" type="application/json">{{ recipients|tojson }}</script>
-{% endif %}
-{% if preview_html %}
-<div class="workflow-modal-backdrop" id="confirmPreviewModal" hidden>
-  <div
-    class="workflow-modal file-preview-modal card"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="confirmPreviewModalTitle"
-  >
-    <button
-      type="button"
-      class="workflow-modal__close"
-      data-close-preview-modal
-      aria-label="Close preview dialog"
-    >
-      &times;
-    </button>
-    <header class="card-header">
-      <h2 id="confirmPreviewModalTitle">Email preview</h2>
-    </header>
-    <div class="file-preview-modal__body">
-      <iframe
-        id="confirmPreviewModalFrame"
-        class="file-preview-modal__frame"
-        title="Full email preview"
-      ></iframe>
-    </div>
+
+<div class="workflow-modal-backdrop" data-full-preview hidden>
+  <div class="workflow-modal file-preview-modal card" role="dialog" aria-modal="true" aria-label="Email preview">
+    <button type="button" class="workflow-modal__close" data-close-full aria-label="Close preview">&times;</button>
+    <header class="card-header"><h2>Email preview</h2></header>
+    <div class="file-preview-modal__body"><iframe class="file-preview-modal__frame" title="Full email preview"></iframe></div>
   </div>
 </div>
+
 <script>
-  (function () {
-    const frame = document.getElementById("confirmPreviewFrame");
-    if (!frame) return;
-    const html = {{ preview_html|tojson|safe }};
-    const previewHtml = html || "";
-    frame.srcdoc = previewHtml;
+  (() => {
+    const $ = (selector, scope = document) => scope.querySelector(selector);
+    const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+    const root = $("[data-review]");
+    const form = $("#confirm-send-form");
+    const sendBtn = $("[data-send]");
+    const note = $("[data-recipient-note]");
+    const mode = root.dataset.mode;
+    const people = (n) => `${n.toLocaleString()} ${mode === "test" ? "test " : ""}${n === 1 ? "person" : "people"}`;
 
-    const modal = document.getElementById("confirmPreviewModal");
-    const modalFrame = document.getElementById("confirmPreviewModalFrame");
-    const viewBtn = document.getElementById("confirmViewFullPreview");
-    const closeBtn = modal?.querySelector("[data-close-preview-modal]");
+    // Recipients: null while loading or after a failure, so nothing can be sent unseen.
+    let recipients = null;
+    let request = 0;
+    let submitting = false;
 
-    function openPreviewModal() {
-      if (!modal || !modalFrame) return;
-      modalFrame.srcdoc = previewHtml;
-      modal.removeAttribute("hidden");
-      document.body.classList.add("modal-open");
-      requestAnimationFrame(function () {
-        closeBtn?.focus();
-      });
+    const field = (name) => form.elements[name];
+    const byTags = () => field("send_to").value === "tags";
+    const chosenTags = () => $$("[name=tag_names]:checked").map((box) => box.value);
+
+    function renderSend() {
+      const n = recipients ? recipients.length : 0;
+      sendBtn.disabled = submitting || !n || sendBtn.hasAttribute("data-blocked");
+      sendBtn.textContent = submitting ? "Starting…" : n ? `Send to ${people(n)}` : "Send";
+      $("[data-recipient-count]").textContent = recipients ? n.toLocaleString() : "";
+      renderEstimate();
     }
 
-    function closePreviewModal() {
-      if (!modal) return;
-      modal.setAttribute("hidden", "");
-      document.body.classList.remove("modal-open");
-    }
-
-    viewBtn?.addEventListener("click", openPreviewModal);
-    closeBtn?.addEventListener("click", closePreviewModal);
-    modal?.addEventListener("click", function (e) {
-      if (e.target === modal) closePreviewModal();
-    });
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && modal && !modal.hidden) closePreviewModal();
-    });
-  })();
-</script>
-{% endif %}
-{% if sending %}
-<script>
-  (function () {
-    const log = document.getElementById("confirmSendLog");
-    const section = document.getElementById("sendLogSection");
-    if (!log) return;
-
-    const total = parseInt(section?.dataset.sendTotal || "0", 10) || 0;
-    const delayMs = parseInt(section?.dataset.delayMs || "0", 10) || 0;
-    const hasRestrict = section?.dataset.hasRestrict === "1";
-    let sent = 0;
-    let failed = 0;
-    let skipped = 0;
-
-    const updateMetrics = () => {
-      const pending = Math.max(0, total - sent - failed - skipped);
-      const sentEl = document.getElementById("sendMetricSent");
-      const pendingEl = document.getElementById("sendMetricPending");
-      const failedEl = document.getElementById("sendMetricFailed");
-      const skippedEl = document.getElementById("sendMetricSkipped");
-      const etaEl = document.getElementById("sendEta");
-      if (sentEl) sentEl.textContent = String(sent);
-      if (pendingEl) pendingEl.textContent = String(pending);
-      if (failedEl) failedEl.textContent = String(failed);
-      if (skippedEl) skippedEl.textContent = String(skipped);
-      if (etaEl && !hasRestrict && delayMs > 0) {
-        const remainingMs = pending * delayMs;
-        const eta = new Date(Date.now() + remainingMs);
-        etaEl.dateTime = eta.toISOString();
-        etaEl.textContent = eta.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-      } else if (etaEl && hasRestrict && section?.dataset.etaUtcIso) {
-        const eta = new Date(section.dataset.etaUtcIso);
-        if (!isNaN(eta.getTime())) {
-          etaEl.textContent = eta.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short", timeZoneName: "short" });
+    function renderPeople() {
+      const term = $("[data-recipient-search]").value.trim().toLowerCase();
+      const body = $("[data-recipient-body]");
+      const rows = (recipients || []).filter((r) => r.search.includes(term));
+      body.replaceChildren(...rows.map((r) => {
+        const row = document.createElement("tr");
+        const person = document.createElement("td");
+        person.className = "data-table__main";
+        person.textContent = r.name || r.email;
+        if (r.name) {
+          const email = document.createElement("small");
+          email.textContent = r.email;
+          person.appendChild(email);
         }
-      }
-    };
-
-    const focusLog = () => {
-      const scrollSection = section || log;
-      if (scrollSection.scrollIntoView) {
-        try {
-          scrollSection.scrollIntoView({ behavior: "smooth", block: "start" });
-        } catch (err) {
-          scrollSection.scrollIntoView();
-        }
-      }
-      if (log.focus) {
-        try {
-          log.focus({ preventScroll: true });
-        } catch (err) {
-          log.focus();
-        }
-      }
-    };
-    if (window.requestAnimationFrame) {
-      window.requestAnimationFrame(focusLog);
-    } else {
-      setTimeout(focusLog, 0);
-    }
-
-    const appendLog = (text) => {
-      if (!text) return;
-      const needsNewline = log.textContent && !log.textContent.endsWith("\n");
-      log.textContent += (needsNewline ? "\n" : "") + text + "\n";
-      log.scrollTop = log.scrollHeight;
-    };
-
-    const escapeHtml = (s) => {
-      if (s == null) return "";
-      const div = document.createElement("div");
-      div.textContent = s;
-      return div.innerHTML;
-    };
-
-    const logStreamToken = {{ log_stream_token|tojson }};
-    if (!logStreamToken) {
-      appendLog("⚠ Live log stream unavailable. Reload this page to retry the connection.");
-      return;
-    }
-    const baseStreamUrl = {{ url_for("logs_stream")|tojson }};
-    const streamUrl =
-      baseStreamUrl + (baseStreamUrl.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(logStreamToken);
-    const es = new EventSource(streamUrl);
-    let loggedError = false;
-
-    es.onmessage = (event) => {
-      let data;
-      try {
-        data = JSON.parse(event.data);
-      } catch (e) {
-        appendLog(event.data);
-        return;
-      }
-      if (!data || typeof data.type !== "string") {
-        appendLog(event.data);
-        return;
-      }
-      switch (data.type) {
-        case "log":
-          appendLog(data.text || "");
-          break;
-        case "sent":
-          sent += 1;
-          appendLog("✔ Sent to " + escapeHtml(data.to));
-          updateMetrics();
-          break;
-        case "failed":
-          failed += 1;
-          appendLog("✖ Failed for " + escapeHtml(data.to) + ": " + escapeHtml(data.reason || ""));
-          updateMetrics();
-          break;
-        case "skipped":
-          skipped += 1;
-          appendLog("✖ Skipped " + escapeHtml(data.to) + ": " + escapeHtml(data.reason || ""));
-          updateMetrics();
-          break;
-        case "summary":
-          sent = data.sent ?? sent;
-          failed = data.failed ?? failed;
-          skipped = data.skipped ?? skipped;
-          updateMetrics();
-          if (data.text) appendLog(data.text);
-          break;
-        default:
-          if (data.text) appendLog(data.text);
-      }
-    };
-
-    es.onerror = () => {
-      if (loggedError) {
-        return;
-      }
-      loggedError = true;
-      appendLog("⚠ Lost the live log connection. Please reload the page to reconnect.");
-      try {
-        es.close();
-      } catch (err) {}
-    };
-
-    window.addEventListener("beforeunload", () => {
-      try {
-        es.close();
-      } catch (err) {}
-    });
-
-    updateMetrics();
-  })();
-</script>
-{% endif %}
-<script>
-  (function () {
-    const root = document.querySelector("[data-confirm-page]");
-    if (!root) return;
-    let reloadRequested = false;
-    window.addEventListener("db-mode-changed", (event) => {
-      if (reloadRequested) return;
-      reloadRequested = true;
-      const modeLabel = event?.detail?.mode === "test" ? "test" : "production";
-      try {
-        const notice = document.createElement("p");
-        notice.className = "lint-warning";
-        notice.textContent = `Reloading confirmation for ${modeLabel} mode…`;
-        root.prepend(notice);
-      } catch (err) {
-        /* ignore */
-      }
-      window.setTimeout(() => window.location.reload(), 200);
-    });
-  })();
-</script>
-<script>
-  (function () {
-    const section = document.querySelector("[data-confirm-recipients-section]");
-    const sendToAll = section?.querySelector("[data-send-to-all]");
-    const sendToTags = section?.querySelector("[data-send-to-tags]");
-    const tagSelectWrap = section?.querySelector("[data-tag-select-wrap]");
-    const tagPills = section?.querySelector("[data-confirm-tag-pills]");
-    const tagCountInfo = section?.querySelector("[data-tag-count-info]");
-    const tbody = section?.querySelector("[data-recipient-tbody]");
-    const listCountEl = section?.querySelector("[data-recipient-list-count]");
-    const table = document.getElementById("recipient-table");
-    const recipientToggle = document.getElementById("recipient-toggle");
-    const form = document.getElementById("confirm-send-form");
-    const formSendTo = form?.querySelector("[data-form-send-to]");
-    const formTagNamesContainer = form?.querySelector("[data-form-tag-names-container]");
-    const estimatedRecipientCountEl = document.getElementById("estimatedRecipientCount");
-
-    const previewLimit = table ? parseInt(table.dataset.previewLimit || "5", 10) : 5;
-    let initialRecipients = [];
-    try {
-      const blob = document.getElementById("confirm-recipients-initial");
-      if (blob && blob.textContent) initialRecipients = JSON.parse(blob.textContent);
-    } catch (e) {}
-
-    function normalizeRecipient(r) {
-      return {
-        id: r.CUSTID ?? r.id,
-        firstname: (r.FIRSTNAME ?? r.firstname ?? "").toString(),
-        lastname: (r.LASTNAME ?? r.lastname ?? "").toString(),
-        email: (r.EMAIL ?? r.email ?? "").toString(),
-        tags: Array.isArray(r.tags) ? r.tags : [],
-      };
-    }
-
-    function getSelectedTagNames() {
-      if (!tagPills) return [];
-      return Array.from(tagPills.querySelectorAll(".confirm-tag-pill--selected"))
-        .map((b) => b.dataset.tagName)
-        .filter(Boolean);
-    }
-
-    function syncFormInputs() {
-      if (!formSendTo || !formTagNamesContainer) return;
-      const useTags = sendToTags?.checked ?? false;
-      formSendTo.value = useTags ? "tags" : "all";
-      formTagNamesContainer.innerHTML = "";
-      if (useTags) {
-        getSelectedTagNames().forEach((name) => {
-          const input = document.createElement("input");
-          input.type = "hidden";
-          input.name = "tag_names";
-          input.value = name;
-          formTagNamesContainer.appendChild(input);
+        const tags = document.createElement("td");
+        r.tags.forEach((name) => {
+          const chip = document.createElement("span");
+          chip.className = "tag-chip";
+          chip.textContent = name;
+          tags.appendChild(chip);
         });
-      }
+        row.append(person, tags);
+        return row;
+      }));
+      const empty = $("[data-recipient-empty]");
+      empty.hidden = rows.length > 0;
+      empty.textContent = recipients && recipients.length ? "No one matches." : note.textContent;
     }
 
-    function renderTableRows(recipients) {
-      if (!tbody) return;
-      const list = recipients.map(normalizeRecipient);
-      tbody.innerHTML = list
-        .map(
-          (r, idx) =>
-            "<tr><td>" +
-            (idx + 1) +
-            "</td><td>" +
-            escapeHtml(r.firstname) +
-            "</td><td>" +
-            escapeHtml(r.lastname) +
-            "</td><td>" +
-            escapeHtml(r.email) +
-            "</td><td>" +
-            escapeHtml(r.tags.map((t) => t.name || t).join(", ")) +
-            "</td></tr>"
-        )
-        .join("");
-      if (listCountEl) {
-        const n = list.length;
-        listCountEl.textContent = n + " recipient" + (n !== 1 ? "s" : "") + " in list";
-      }
-      if (estimatedRecipientCountEl) estimatedRecipientCountEl.textContent = String(list.length);
-
-      if (recipientToggle && table) {
-        const rows = Array.from(tbody.querySelectorAll("tr"));
-        const expanded = recipientToggle.dataset.expanded === "true";
-        rows.forEach((row, idx) => {
-          row.style.display = expanded || idx < previewLimit ? "" : "none";
-        });
-        if (rows.length > previewLimit) {
-          recipientToggle.style.display = "";
-          recipientToggle.dataset.expanded = expanded ? "true" : "false";
-          recipientToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
-          recipientToggle.textContent = expanded
-            ? "Collapse recipient list"
-            : "Show all recipients (" + (rows.length - previewLimit) + " more)";
-        } else {
-          recipientToggle.style.display = "none";
-        }
-        recipientToggle.onclick = function () {
-          const nowExpanded = recipientToggle.dataset.expanded !== "true";
-          recipientToggle.dataset.expanded = nowExpanded ? "true" : "false";
-          recipientToggle.setAttribute("aria-expanded", nowExpanded ? "true" : "false");
-          recipientToggle.textContent = nowExpanded ? "Collapse recipient list" : "Show all recipients (" + (rows.length - previewLimit) + " more)";
-          rows.forEach((row, idx) => {
-            row.style.display = nowExpanded || idx < previewLimit ? "" : "none";
-          });
-        };
-      }
-    }
-
-    function escapeHtml(s) {
-      if (s == null) return "";
-      const div = document.createElement("div");
-      div.textContent = s;
-      return div.innerHTML;
-    }
-
-    function loadRecipientsByTags(tagNames) {
-      if (!tagNames.length) {
-        renderTableRows([]);
-        if (tagCountInfo) {
-          tagCountInfo.hidden = false;
-          tagCountInfo.textContent = "Select one or more tags to see matching recipients.";
-        }
-        syncFormInputs();
-        return;
-      }
-      const params = new URLSearchParams();
-      params.set("tag_names", tagNames.join(","));
-      const dbMode = document.body.dataset.dbMode === "test" ? "test" : "production";
-      fetch("/api/recipients/list?" + params.toString(), {
-        credentials: "same-origin",
-        headers: { "X-DB-Mode": dbMode },
-      })
-        .then((r) => r.json())
-        .then((data) => {
-          const list = (data && data.recipients) || [];
-          renderTableRows(list);
-          if (tagCountInfo) {
-            tagCountInfo.hidden = false;
-            tagCountInfo.textContent =
-              list.length + " subscriber" + (list.length !== 1 ? "s" : "") + " match the selected tags.";
-          }
-          syncFormInputs();
-        })
-        .catch(() => {
-          if (tagCountInfo) {
-            tagCountInfo.hidden = false;
-            tagCountInfo.textContent = "Unable to load recipients.";
-          }
-          syncFormInputs();
-        });
-    }
-
-    if (!sendToAll || !sendToTags) return;
-
-    function toggleTagSelect() {
-      if (tagSelectWrap) tagSelectWrap.hidden = !sendToTags.checked;
-      if (sendToTags.checked) {
-        const selected = getSelectedTagNames();
-        loadRecipientsByTags(selected);
+    async function loadRecipients() {
+      const current = ++request;
+      const tags = byTags() ? chosenTags() : [];
+      $("[data-tag-picker]").hidden = !byTags();
+      recipients = null;
+      if (byTags() && !tags.length) {
+        note.textContent = "Choose at least one tag.";
       } else {
-        renderTableRows(initialRecipients);
-        if (tagCountInfo) tagCountInfo.hidden = true;
-        syncFormInputs();
+        note.textContent = "Loading recipients…";
+        renderSend();
+        try {
+          const query = tags.length ? "?" + new URLSearchParams(tags.map((t) => ["tag_name", t])) : "";
+          const resp = await fetch("/api/recipients/list" + query, { headers: { "X-DB-Mode": mode } });
+          if (!resp.ok) throw new Error("Unable to load recipients.");
+          const data = await resp.json();
+          if (current !== request) return; // The choice changed while this was loading.
+          recipients = data.recipients.map((r) => {
+            const name = [r.firstname, r.lastname].filter(Boolean).join(" ");
+            const names = r.tags.map((t) => t.name);
+            return { name, email: r.email, tags: names, search: [name, r.email, ...names].join(" ").toLowerCase() };
+          });
+          note.textContent = recipients.length
+            ? `${people(recipients.length)} will get this email.`
+            : tags.length ? "No subscribers have these tags." : "There are no subscribers to send to.";
+        } catch (err) {
+          if (current !== request) return;
+          note.textContent = "Unable to load recipients. Reload the page to try again.";
+        }
       }
+      renderPeople();
+      renderSend();
     }
 
-    sendToAll.addEventListener("change", toggleTagSelect);
-    sendToTags.addEventListener("change", toggleTagSelect);
-    toggleTagSelect();
-
-    if (tagPills) {
-      tagPills.querySelectorAll(".confirm-tag-pill").forEach((btn) => {
-        btn.addEventListener("click", function () {
-          const name = this.dataset.tagName;
-          if (!name) return;
-          const selected = this.getAttribute("aria-selected") === "true";
-          this.setAttribute("aria-selected", selected ? "false" : "true");
-          this.classList.toggle("confirm-tag-pill--selected", !selected);
-          if (sendToTags.checked) loadRecipientsByTags(getSelectedTagNames());
-          syncFormInputs();
-        });
-      });
+    function duration(seconds) {
+      const minutes = Math.round(seconds / 60);
+      if (minutes < 1) return "under a minute";
+      const h = Math.floor(minutes / 60);
+      const m = minutes % 60;
+      return [h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ");
     }
 
-    syncFormInputs();
-    if (sendToAll?.checked && initialRecipients.length) {
-      renderTableRows(initialRecipients);
-    }
-  })();
-</script>
-<script>
-  (function () {
-    const estimateEl = document.getElementById("estimatedSendTime");
-    const recipientCountEl = document.getElementById("estimatedRecipientCount");
-    const batchInput = document.querySelector('input[name="batch_size"]');
-    const delayInput = document.querySelector('input[name="delay_seconds"]');
-    const cooldownInput = document.querySelector('input[name="cooldown_minutes"]');
-    if (!estimateEl || !recipientCountEl || !batchInput || !delayInput || !cooldownInput) return;
-
-    const baseRecipients = parseInt(recipientCountEl.textContent || "0", 10) || 0;
-
-    function formatDuration(seconds) {
-      const s = Math.max(0, Math.round(seconds || 0));
-      if (s < 60) return "under 1 minute";
-      const hours = Math.floor(s / 3600);
-      const minutes = Math.round((s % 3600) / 60);
-      if (hours && minutes) return "~" + hours + "h " + minutes + "m";
-      if (hours) return "~" + hours + "h";
-      return "~" + minutes + "m";
+    function renderEstimate() {
+      const start = field("restrict_start");
+      const end = field("restrict_end");
+      const oneSided = Boolean(start.value) !== Boolean(end.value);
+      const same = start.value && start.value === end.value;
+      end.setCustomValidity(oneSided ? "Choose both a start and an end time, or leave both as Any time." : same ? "The start and end times can’t be the same." : "");
+      const el = $("[data-estimate]");
+      const n = recipients ? recipients.length : 0;
+      if (oneSided || same) { el.textContent = end.validationMessage; return; }
+      if (!n) { el.textContent = ""; return; }
+      const batches = Math.ceil(n / Math.max(1, Number(field("batch_size").value) || 1));
+      const seconds = (batches - 1) * 60 * (Number(field("cooldown_minutes").value) || 0) + (n - 1) * (Number(field("delay_seconds").value) || 0);
+      const label = (select) => select.selectedOptions[0].textContent;
+      el.textContent = `Takes about ${duration(seconds)} in ${batches} ${batches === 1 ? "batch" : "batches"}` +
+        (start.value ? `, sending only between ${label(start)} and ${label(end)}. It pauses outside those hours.` : ".");
     }
 
-    function recalcEstimate() {
-      if (!baseRecipients) return;
-      const batchSize = Math.max(1, parseInt(batchInput.value, 10) || 1);
-      const delaySeconds = Math.max(0, parseInt(delayInput.value, 10) || 0);
-      const cooldownMinutes = Math.max(0, parseInt(cooldownInput.value, 10) || 0);
-      const cooldownSeconds = cooldownMinutes * 60;
-      const numBatches = Math.max(1, Math.ceil(baseRecipients / batchSize));
-      const totalCooldown = Math.max(0, numBatches - 1) * cooldownSeconds;
-      const estimatedSeconds = totalCooldown + baseRecipients * delaySeconds;
-      estimateEl.textContent = formatDuration(estimatedSeconds);
-    }
+    form.addEventListener("change", (event) => {
+      if (["send_to", "tag_names"].includes(event.target.name)) loadRecipients();
+      else renderEstimate();
+    });
+    form.addEventListener("input", renderEstimate);
+    // Enter in a text box must never start a real send.
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target.matches("input")) event.preventDefault();
+    });
+    form.addEventListener("submit", (event) => {
+      if (submitting || !recipients || !recipients.length) { event.preventDefault(); return; }
+      submitting = true;
+      renderSend();
+    });
+    window.addEventListener("pageshow", () => { submitting = false; loadRecipients(); });
+    window.addEventListener("db-mode-changed", () => window.location.reload());
+    $("[data-recipient-search]").addEventListener("input", renderPeople);
 
-    batchInput.addEventListener("input", recalcEstimate);
-    batchInput.addEventListener("change", recalcEstimate);
-    delayInput.addEventListener("input", recalcEstimate);
-    delayInput.addEventListener("change", recalcEstimate);
-    cooldownInput.addEventListener("input", recalcEstimate);
-    cooldownInput.addEventListener("change", recalcEstimate);
-    recalcEstimate();
+    // Email / Recipients switch
+    $$("[data-view]").forEach((btn) => btn.addEventListener("click", () => {
+      $$("[data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      $$("[data-for-view]").forEach((el) => { el.hidden = el.dataset.forView !== btn.dataset.view; });
+    }));
+
+    // Preview
+    const html = {{ (preview_html or '')|tojson }};
+    const frame = $("[data-preview-frame]");
+    if (frame) frame.srcdoc = html;
+    const modal = $("[data-full-preview]");
+    const toggleFull = (open) => {
+      modal.hidden = !open;
+      document.body.classList.toggle("modal-open", open);
+      if (open) {
+        $("iframe", modal).srcdoc = html;
+        $("[data-close-full]").focus();
+      }
+    };
+    $("[data-open-full]").addEventListener("click", () => toggleFull(true));
+    modal.addEventListener("click", (event) => { if (event.target === modal || event.target.closest("[data-close-full]")) toggleFull(false); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !modal.hidden) toggleFull(false); });
   })();
 </script>
 {% endblock %}

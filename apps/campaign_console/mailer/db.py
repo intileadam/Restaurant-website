@@ -138,14 +138,7 @@ def fetch_subscribed_customers(tag_names: list[str] | None = None):
     else:
         normalized = [_normalize_tag_name(n) for n in tag_names if _normalize_tag_name(n)]
         if not normalized:
-            cur.execute(
-                f"""
-                SELECT CUSTID, FIRSTNAME, LASTNAME, EMAIL, UNSUBSCRIBE_TOKEN
-                FROM {table}
-                WHERE IS_SUBSCRIBED = 1 AND EMAIL IS NOT NULL AND EMAIL <> ''
-                """
-            )
-            rows = cur.fetchall()
+            rows = []  # Tags were asked for but none are usable: never fall back to everyone.
         else:
             placeholders = ", ".join(["%s"] * len(normalized))
             cur.execute(
@@ -2328,8 +2321,12 @@ def fetch_open_stats_for_sends(send_ids: list[str]) -> dict[str, dict]:
         cur.close()
 
 
-def fetch_overall_open_stats(mode: str) -> dict[str, int]:
-    """{sent, opened, automatic, campaigns} across every tracked campaign in this mode."""
+# Archived campaigns are left out of every overall and per-customer open rate.
+_NOT_ARCHIVED = "(s.ARCHIVED IS NULL OR s.ARCHIVED = 0)"
+
+
+def fetch_overall_open_stats() -> dict[str, int]:
+    """{sent, opened, automatic, campaigns} across tracked production campaigns that are not archived."""
     conn = get_connection()
     cur = conn.cursor(DictCursor)
     try:
@@ -2338,9 +2335,8 @@ def fetch_overall_open_stats(mode: str) -> dict[str, int]:
             SELECT {_OPEN_AGGREGATES}, COUNT(DISTINCT r.SEND_ID) AS campaigns
             FROM CAMPAIGN_SEND_RESULTS r
             JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
-            WHERE s.MODE = %s AND r.STATUS = 'sent'
-            """,
-            (mode,),
+            WHERE s.MODE = 'production' AND r.STATUS = 'sent' AND {_NOT_ARCHIVED}
+            """
         )
         return {k: int(v or 0) for k, v in cur.fetchone().items()}
     finally:
@@ -2361,7 +2357,7 @@ def fetch_open_stats_for_customers(mode: str, custids: list[int]) -> dict[int, d
             SELECT r.CUSTID, {_OPEN_AGGREGATES}, MAX(r.LAST_OPENED_AT) AS last_opened
             FROM CAMPAIGN_SEND_RESULTS r
             JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
-            WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID IN ({placeholders})
+            WHERE s.MODE = %s AND {_NOT_ARCHIVED} AND r.STATUS = 'sent' AND r.CUSTID IN ({placeholders})
             GROUP BY r.CUSTID
             """,
             [mode] + ids,
@@ -2385,12 +2381,12 @@ def fetch_customer_open_history(mode: str, custid: int, limit: int = 50) -> list
     cur = conn.cursor(DictCursor)
     try:
         cur.execute(
-            """
+            f"""
             SELECT r.SEND_ID, s.CAMPAIGN_NAME, s.CAMPAIGN_FILE, r.ATTEMPTED_AT,
                    r.FIRST_OPENED_AT, r.LAST_OPENED_AT, r.OPEN_COUNT, r.AUTO_OPENED_AT
             FROM CAMPAIGN_SEND_RESULTS r
             JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
-            WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID = %s
+            WHERE s.MODE = %s AND {_NOT_ARCHIVED} AND r.STATUS = 'sent' AND r.CUSTID = %s
             ORDER BY r.ATTEMPTED_AT DESC, r.ID DESC
             LIMIT %s
             """,
@@ -2415,7 +2411,7 @@ def _customer_order_sql(sort: str | None, custid_col: str, mode: str) -> tuple[s
         SELECT {aggregate}
         FROM CAMPAIGN_SEND_RESULTS r
         JOIN CAMPAIGN_SENDS s ON s.SEND_ID = r.SEND_ID AND s.OPEN_TRACKING = 1
-        WHERE s.MODE = %s AND r.STATUS = 'sent' AND r.CUSTID = {custid_col}
+        WHERE s.MODE = %s AND {_NOT_ARCHIVED} AND r.STATUS = 'sent' AND r.CUSTID = {custid_col}
     )"""
     return f"ORDER BY {value} IS NULL, {value} {direction}, {custid_col} DESC", [mode, mode]
 

@@ -581,15 +581,15 @@ def _inject_customer_mode():
 
 
 def _header_open_stats() -> dict:
-    """Overall open rate for the header, for the current DB mode."""
+    """Overall open rate for the header: production campaigns only, whichever DB mode is active."""
     try:
-        o = dbmod.fetch_overall_open_stats(getattr(g, "db_mode", CUSTOMER_MODE_DEFAULT))
+        o = dbmod.fetch_overall_open_stats()
     except Exception as exc:
         app.logger.warning("Unable to load overall open stats: %s", exc)
         o = {"sent": 0, "opened": 0, "automatic": 0, "campaigns": 0}
     if not o["sent"]:
-        return {"rate": "—", "detail": "No campaigns sent with open tracking yet."}
-    detail = f"Estimated: {o['opened']} of {o['sent']} emails opened across {o['campaigns']} campaign{'' if o['campaigns'] == 1 else 's'}."
+        return {"rate": "—", "detail": "No production campaigns sent with open tracking yet."}
+    detail = f"Estimated: {o['opened']} of {o['sent']} emails opened across {o['campaigns']} production campaign{'' if o['campaigns'] == 1 else 's'}. Test and archived campaigns are not counted."
     if o["automatic"]:
         detail += f" {o['automatic']} more loaded automatically by the mail app (not counted)."
     return {"rate": _percent_of(o["opened"], o["sent"]), "detail": detail}
@@ -1246,9 +1246,6 @@ def queue_campaign():
     return render_template(
         "index.html",
         campaign_files=list_campaign_files(),
-        defaults=default_controls(),
-        min_password_length=MIN_PASSWORD_LENGTH,
-        show_user_modal=True,
     )
 
 
@@ -2595,7 +2592,7 @@ def confirm():
     except Exception:
         pass
 
-    return render_template("confirm.html", **context, sending=False, log_stream_token=None, all_tags=all_tags)
+    return render_template("confirm.html", **context, all_tags=all_tags)
 
 
 @app.post("/send")
@@ -2609,6 +2606,18 @@ def queue_campaign_post():
     tag_names = [n.strip() for n in tag_names if n and n.strip()] or None
     if send_to != "tags":
         tag_names = None
+    elif not tag_names:
+        # No tags would otherwise mean "everyone".
+        flash("Choose at least one tag, or send to all subscribers.", "error")
+        return redirect(url_for("confirm", file=file, subject=subject))
+    shown_mode = _normalize_customer_mode(request.form.get("reviewed_mode"))
+    if shown_mode and shown_mode != _current_customer_mode():
+        flash(
+            f"Nothing was sent. You reviewed this in {shown_mode} mode, but the console has since switched to "
+            f"{_current_customer_mode()} mode. Check the recipients and send again.",
+            "error",
+        )
+        return redirect(url_for("confirm", file=file, subject=subject))
     defaults = default_controls()
     batch_size_raw = request.form.get("batch_size", defaults["batch_size"])
     delay_seconds = _parse_int(request.form.get("delay_seconds"), int(defaults["delay_ms"] / 1000), minimum=0)
@@ -2679,6 +2688,9 @@ def queue_campaign_post():
     mode = getattr(g, "db_mode", CUSTOMER_MODE_DEFAULT)
     recipients = context["recipients"]
     total = len(recipients)
+    if not total:
+        flash("Nothing was sent: no subscribers match.", "error")
+        return redirect(url_for("confirm", file=file, subject=subject))
     send_id = secrets.token_hex(16)
 
     # Store restricted send window in UTC so server (UTC) can compare directly
@@ -2967,6 +2979,7 @@ def recipients_list_api():
     """Return subscribed recipients for confirm preview, optionally filtered by tag names. Includes tags per recipient."""
     tag_names_raw = request.args.get("tag_names", "").strip()
     tag_names = [n.strip() for n in tag_names_raw.split(",") if n.strip()] if tag_names_raw else None
+    tag_names = [n.strip() for n in request.args.getlist("tag_name") if n.strip()] or tag_names
     try:
         rows = dbmod.fetch_subscribed_customers(tag_names=tag_names) or []
         if rows:
